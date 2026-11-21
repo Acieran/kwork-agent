@@ -1,4 +1,4 @@
-"""Каналы уведомлений: рабочий стол, файл-инбокс, Telegram, webhook.
+"""Каналы уведомлений: рабочий стол, файл-инбокс, Bark, Telegram, webhook.
 
 Все каналы опциональны и перечисляются в конфиге `notify.channels`.
 Ошибка отправки не роняет скан: пишем статус в БД и продолжаем.
@@ -20,7 +20,7 @@ from typing import Any
 from .config import Config
 from .db import DB
 
-CHANNEL_ORDER = ("desktop", "file", "telegram", "webhook")
+CHANNEL_ORDER = ("desktop", "file", "bark", "telegram", "webhook")
 
 
 def _money(value: float | None) -> str:
@@ -90,6 +90,22 @@ class Notice:
             lines += ["", f"[Открыть заказ]({self.url})"]
         return "\n".join(lines) + "\n\n---\n"
 
+    # --- для пуш-каналов (Bark): заголовок и тело покороче ----------------
+    def push_title(self) -> str:
+        return _clean(f"[{self.score:g}] {self.title}", 60)
+
+    def push_body(self) -> str:
+        parts = [self.short_line()]
+        category = self.project.get("category_name")
+        if category:
+            parts.append(_clean(str(category), 40))
+        if self.matched:
+            parts.append("Матч: " + ", ".join(self.matched[:5]))
+        description = _clean(self.project.get("description") or "", 180)
+        if description:
+            parts.append(description)
+        return "\n".join(parts)
+
 
 class Notifier:
     def __init__(self, config: Config, db: DB) -> None:
@@ -140,6 +156,8 @@ class Notifier:
             return self._desktop(notice)
         if channel == "file":
             return self._file(notice)
+        if channel == "bark":
+            return self._bark(notice)
         if channel == "telegram":
             return self._telegram(notice)
         if channel == "webhook":
@@ -179,6 +197,40 @@ class Notifier:
         with path.open("a", encoding="utf-8") as fh:
             fh.write(notice.markdown())
         return True, None
+
+    # --- bark (iOS, api.day.app) ----------------------------------------
+    def _bark(self, notice: Notice) -> tuple[bool, str | None]:
+        """Пуш через Bark: POST JSON на endpoint с device_key.
+
+        Тап по уведомлению открывает заказ (параметр `url`), если включено.
+        """
+        if not self.config.get("notify.bark.enabled", False):
+            return False, "канал выключен"
+        device_key = self.config.secret("notify.bark.device_key_env")
+        if not device_key:
+            return False, "не задан BARK_DEVICE_KEY"
+        endpoint = str(self.config.get("notify.bark.endpoint", "https://api.day.app/push"))
+
+        high_threshold = float(self.config.get("notify.bark.level_high_threshold", 85))
+        level = str(self.config.get("notify.bark.level", "active"))
+        if notice.score >= high_threshold:
+            level = str(self.config.get("notify.bark.level_high", level))
+
+        payload: dict[str, Any] = {
+            "device_key": device_key,
+            "title": notice.push_title(),
+            "body": notice.push_body(),
+            "group": str(self.config.get("notify.bark.group", "kwork")),
+            "ttl": int(self.config.get("notify.bark.ttl", 600)),
+            "level": level,
+        }
+        if self.config.get("notify.bark.open_url", True) and notice.url:
+            payload["url"] = notice.url
+        sound = str(self.config.get("notify.bark.sound", "") or "")
+        if sound:
+            payload["sound"] = sound
+
+        return self._post_json_checked(endpoint, payload, timeout=15)
 
     # --- telegram -------------------------------------------------------
     def _telegram(self, notice: Notice) -> tuple[bool, str | None]:
@@ -231,6 +283,49 @@ class Notifier:
             return False, f"HTTP {exc.code}"
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             return False, str(exc)
+
+    @staticmethod
+    def _post_json_checked(
+        url: str, payload: dict[str, Any], timeout: float
+    ) -> tuple[bool, str | None]:
+        """POST с разбором тела ответа.
+
+        Bark отвечает HTTP 200/400 и телом `{"code": 200, "message": "..."}`,
+        поэтому одного статуса мало — смотрим ещё и `code`.
+        """
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        body = ""
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                body = response.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            detail = _bark_detail(body)
+            return False, f"HTTP {exc.code}{': ' + detail if detail else ''}"
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            return False, str(exc)
+
+        try:
+            data = json.loads(body) if body else {}
+        except json.JSONDecodeError:
+            return True, None  # не JSON, но HTTP 2xx — считаем доставленным
+        code = data.get("code")
+        if code in (None, 200):
+            return True, None
+        return False, f"code {code}: {data.get('message', '')}"
+
+
+def _bark_detail(body: str) -> str:
+    try:
+        data = json.loads(body)
+    except (TypeError, ValueError):
+        return body[:200]
+    return str(data.get("message") or data.get("code") or "")[:200]
 
 
 def notice_from_row(row: dict[str, Any]) -> Notice:

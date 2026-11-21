@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime
 from pathlib import Path
 
@@ -117,6 +119,97 @@ quiet_hours = ["23:30", "08:00"]
         self.assertEqual(restored.external_id, "42")
         self.assertEqual(restored.category_name, "Сервера")
         self.assertEqual(restored.budget, 1000.0)
+
+
+class BarkChannelTests(unittest.TestCase):
+    """Bark: проверяем формирование запроса, без реальной отправки на телефон."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "config.toml").write_text(
+            """
+[notify]
+channels = ["bark"]
+
+[notify.bark]
+enabled = true
+device_key_env = "BARK_TEST_KEY"
+group = "kwork-test"
+ttl = 300
+level = "active"
+level_high = "critical"
+level_high_threshold = 85
+open_url = true
+""",
+            encoding="utf-8",
+        )
+        self.config = Config.load(self.root / "config.toml")
+        self.db = DB(self.config.db_path)
+        self.project_id, _ = self.db.upsert_project(
+            Project(
+                source="kwork",
+                external_id="bark-1",
+                title="Настройка Kubernetes и мониторинга",
+                description="Нужен кластер и алерты в Prometheus.",
+                url="https://kwork.ru/projects/bark-1/view",
+                category_name="Сервера и хостинг",
+                budget=20000.0,
+                offers_count=1,
+                deadline_days=10,
+            )
+        )
+
+    def tearDown(self) -> None:
+        os.environ.pop("BARK_TEST_KEY", None)
+        self.db.close()
+        self.tmp.cleanup()
+
+    def _notice(self, score: float = 70) -> Notice:
+        return Notice(
+            project=dict(self.db.get_project(self.project_id)),
+            score=score,
+            matched=["kubernetes", "monitoring"],
+            reasons=["+12 навык «kubernetes»"],
+        )
+
+    def test_payload_shape(self) -> None:
+        os.environ["BARK_TEST_KEY"] = "device-key-123"
+        with mock.patch.object(
+            Notifier, "_post_json_checked", return_value=(True, None)
+        ) as patched:
+            results = Notifier(self.config, self.db).send(self._notice())
+            self.assertEqual(results["bark"], "sent")
+            url, payload = patched.call_args.args
+            self.assertEqual(patched.call_args.kwargs["timeout"], 15)
+        self.assertTrue(url.endswith("/push"))
+        self.assertEqual(payload["device_key"], "device-key-123")
+        self.assertEqual(payload["group"], "kwork-test")
+        self.assertEqual(payload["ttl"], 300)
+        self.assertEqual(payload["url"], "https://kwork.ru/projects/bark-1/view")
+        self.assertEqual(payload["level"], "active")
+        self.assertIn("Kubernetes", payload["title"])
+        self.assertIn("20 000", payload["body"])
+
+    def test_high_score_raises_level(self) -> None:
+        os.environ["BARK_TEST_KEY"] = "device-key-123"
+        with mock.patch.object(
+            Notifier, "_post_json_checked", return_value=(True, None)
+        ) as patched:
+            Notifier(self.config, self.db).send(self._notice(score=95))
+            payload = patched.call_args.args[1]
+        self.assertEqual(payload["level"], "critical")
+
+    def test_missing_device_key_reports_error(self) -> None:
+        os.environ.pop("BARK_TEST_KEY", None)
+        results = Notifier(self.config, self.db).send(self._notice(), channels=["bark"])
+        self.assertIn("BARK_DEVICE_KEY", results["bark"])
+
+    def test_disabled_channel(self) -> None:
+        config = Config.load(self.root / "config.toml")
+        config.raw["notify"]["bark"]["enabled"] = False
+        results = Notifier(config, self.db).send(self._notice(), channels=["bark"])
+        self.assertIn("выключен", results["bark"])
 
 
 if __name__ == "__main__":

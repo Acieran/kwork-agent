@@ -99,25 +99,54 @@ penalty = 30
 
 ## Уведомления
 
-Каналы включаются списком `notify.channels`:
+Каналы включаются списком `notify.channels` (по умолчанию `["bark", "file"]`):
 
-- **desktop** — всплывающее уведомление через `notify-send` (Linux/GNOME/KDE).
-  В этой среде проверено: работает.
+- **bark** — пуш на телефон через `api.day.app`. Основной канал: проверено,
+  что из этой сети Bark доступен (в отличие от Telegram). Тап по пушу
+  открывает заказ на Kwork (`open_url = true`), «горячие» заказы приходят
+  с повышенным уровнем (`level_high = timeSensitive`).
 - **file** — карточка заказа дописывается в `data/inbox.md`. Работает везде,
   удобно читать пачкой утром.
-- **telegram** — бот; в РФ часто недоступен напрямую (проверено:
-  `api.telegram.org` из этой сети в таймаут). Включайте при наличии прокси/VPN.
+- **desktop** — всплывающее уведомление через `notify-send` (Linux/GNOME/KDE).
+- **telegram** — бот; в РФ недоступен напрямую (проверено: `api.telegram.org`
+  из этой сети в таймаут). Включайте при наличии прокси/VPN.
 - **webhook** — POST JSON на любой свой эндпоинт (n8n, свой бот, Matrix и т.п.).
 
-Секреты — только в переменных окружения:
+### Bark
+
+Ключ устройства — только в `.env` (он в `.gitignore`), в конфиг попадает имя
+переменной:
 
 ```bash
-export DEEPSEEK_API_KEY=sk-...
-export KWORK_TG_TOKEN=123:ABC
-export KWORK_TG_CHAT_ID=123456
+# .env
+BARK_DEVICE_KEY=ваш_ключ
 ```
 
-Проверка каналов: `python3 -m kwork_agent notify-test`.
+```toml
+[notify]
+channels = ["bark", "file"]
+
+[notify.bark]
+enabled = true
+device_key_env = "BARK_DEVICE_KEY"
+group = "kwork"
+ttl = 600
+level_high_threshold = 85
+open_url = true
+```
+
+Bark отвечает JSON-ом `{"code": 200, ...}`, поэтому одного HTTP-статуса мало —
+ответ разбирается и текст ошибки площадки попадает в статус уведомления.
+Проверить канал можно вручную, без скана:
+
+```bash
+curl -X POST https://api.day.app/push -H "Content-Type: application/json" \
+  -d '{"device_key":"...","title":"тест","body":"проверка"}'
+```
+
+`.env` рядом с `config.toml` читается автоматически (уже заданные переменные
+окружения не перезаписываются). Проверка всех каналов:
+`python3 -m kwork_agent notify-test`.
 
 ## LLM (черновики откликов)
 

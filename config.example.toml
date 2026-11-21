@@ -32,8 +32,21 @@ core_weight = 8                # навык с таким весом счита�
 skill_scale = 70               # максимум баллов за навыки (остальное — бонусы)
 
 [notify]
-# Порядок важен: desktop — всплывашка, file — append в data/inbox.md.
-channels = ["desktop", "file"]
+# Порядок важен. bark — пуш на iPhone/Android через api.day.app,
+# desktop — всплывашка на этой машине, file — append в data/inbox.md.
+channels = ["bark", "file"]
+
+[notify.bark]
+enabled = true
+endpoint = "https://api.day.app/push"
+device_key_env = "BARK_DEVICE_KEY"   # ключ устройства, сам ключ — в .env
+group = "kwork"                      # группировка пушей на телефоне
+ttl = 600                            # сек., сколько хранить недоставленный пуш
+level = "active"                     # active | passive | timeSensitive
+level_high = "timeSensitive"         # уровень для «горячих» заказов
+level_high_threshold = 85
+open_url = true                      # тап по пушу открывает заказ на Kwork
+sound = ""                           # имя звука Bark, пусто — по умолчанию
 
 [notify.desktop]
 enabled = true

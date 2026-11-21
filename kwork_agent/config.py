@@ -42,6 +42,18 @@ DEFAULTS: dict[str, Any] = {
         "channels": ["desktop", "file"],
         "desktop": {"enabled": True, "urgency_threshold": 75},
         "file": {"enabled": True, "path": "data/inbox.md"},
+        "bark": {
+            "enabled": False,
+            "endpoint": "https://api.day.app/push",
+            "device_key_env": "BARK_DEVICE_KEY",
+            "group": "kwork",
+            "ttl": 600,
+            "level": "active",
+            "level_high": "timeSensitive",
+            "level_high_threshold": 85,
+            "open_url": True,
+            "sound": "",
+        },
         "telegram": {
             "enabled": False,
             "token_env": "KWORK_TG_TOKEN",
@@ -77,6 +89,25 @@ def _merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _load_dotenv(path: Path) -> None:
+    """Подхватывает .env рядом с конфигом. Уже заданные переменные не трогает."""
+    if not path.exists():
+        return
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
 class Config:
     """Обёртка над вложенным dict с доступом по точечному пути."""
 
@@ -98,7 +129,9 @@ class Config:
             with path.open("rb") as fh:
                 user = tomllib.load(fh)
             raw = _merge(raw, user)
+            _load_dotenv(path.parent / ".env")
             return cls(raw, path)
+        _load_dotenv(Path.cwd() / ".env")
         return cls(raw, None)
 
     def get(self, dotted: str, default: Any = None) -> Any:
