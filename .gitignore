@@ -3,7 +3,7 @@ data/
 reports/
 !data/.gitkeep
 !reports/.gitkeep
-config.toml
+/config.toml
 .env
 *.db
 *.db-wal

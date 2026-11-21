@@ -1,0 +1,103 @@
+# Конфиг для запуска в контейнере (docker compose / docker run).
+# Отличия от config.example.toml:
+#   * web.host = 0.0.0.0 — иначе reverse proxy не достанет дашборд из docker-сети;
+#   * notify.bark.endpoint указывает на свой bark-server по имени сервиса;
+#   * desktop-канал выключен — в контейнере нет notify-send.
+# На сервере используется копия из репозитория utilities (она и есть источник правды).
+
+# Конфигурация kwork-agent.
+# Скопируй в config.toml (`python -m kwork_agent init`) и правь под себя.
+# Секреты (токены, ключи) — только в переменных окружения, не здесь.
+
+[general]
+data_dir = "data"          # база, inbox.md, логи
+reports_dir = "reports"    # отчёты по рынку и карточки
+
+[source.kwork]
+enabled = true
+base_url = "https://kwork.ru/projects"
+# ID категорий Kwork. Пустой список = вся доска (рекомендуется на этапе
+# исследования спроса). 11 — Разработка и IT, 37 — Сервера и хостинг.
+# Остальные: 15 Дизайн, 5 Тексты, 17 SEO, 45 Соцсети, 7 Аудио/видео, 83 Бизнес.
+categories = []
+max_pages = 30             # 336 активных заказов ≈ 28 страниц по 12
+stop_after_known_pages = 2 # столько «пустых» страниц подряд — и скан останавливается
+request_delay_seconds = 3  # базовая пауза между запросами
+jitter_seconds = 2         # случайная добавка к паузе
+max_retries = 3
+timeout_seconds = 25
+
+[scoring]
+profile_path = "profile.toml"
+notify_threshold = 55          # с какого скора присылать уведомление
+autodraft_threshold = 75       # с какого скора готовить черновик автоматически
+preferred_categories = [11, 37, 38, 39, 40, 41]
+penalize_offer_overflow = 25   # штраф, если откликов уже больше N
+price_min = 5000
+saturation = 45                # суммарный вес навыков = «полное покрытие»
+core_weight = 8                # навык с таким весом считается профильным
+skill_scale = 70               # максимум баллов за навыки (остальное — бонусы)
+
+[notify]
+# Порядок важен. bark — пуш на iPhone/Android через api.day.app,
+# desktop — всплывашка на этой машине, file — append в data/inbox.md.
+channels = ["bark", "file"]
+
+[notify.bark]
+enabled = true
+endpoint = "http://bark-server:8080/push"
+device_key_env = "BARK_DEVICE_KEY"   # ключ устройства, сам ключ — в .env
+group = "kwork"                      # группировка пушей на телефоне
+ttl = 600                            # сек., сколько хранить недоставленный пуш
+level = "active"                     # active | passive | timeSensitive
+level_high = "timeSensitive"         # уровень для «горячих» заказов
+level_high_threshold = 85
+open_url = true                      # тап по пушу открывает заказ на Kwork
+sound = ""                           # имя звука Bark, пусто — по умолчанию
+
+[notify.desktop]
+enabled = false
+urgency_threshold = 75   # с этого скора уведомление «критичное»
+
+[notify.file]
+enabled = true
+path = "data/inbox.md"
+
+# Telegram в РФ часто недоступен напрямую. Включай, если есть прокси/VPN.
+[notify.telegram]
+enabled = false
+token_env = "KWORK_TG_TOKEN"
+chat_id_env = "KWORK_TG_CHAT_ID"
+
+[notify.webhook]
+enabled = false
+url_env = "KWORK_WEBHOOK_URL"
+
+[llm]
+# Любой OpenAI-совместимый API. Без ключа работает offline-шаблон.
+enabled = true
+base_url = "https://api.deepseek.com/v1"
+model = "deepseek-chat"
+api_key_env = "DEEPSEEK_API_KEY"
+max_tokens = 700
+temperature = 0.6
+timeout_seconds = 60
+
+[scheduler]
+interval_seconds = 600          # скан каждые 10 минут
+quiet_hours = ["23:30", "08:00"]
+notify_on_quiet_only_above = 85 # ночью будят только горячие заказы
+
+[web]
+# Локальный дашборд: состояние, пауза/резюме, запуск скана, тест пуша.
+# Слушает только loopback. Если задать KWORK_WEB_TOKEN в .env — дашборд
+# начнёт требовать токен (?token=... или заголовок X-Token).
+enabled = true
+host = "0.0.0.0"
+port = 8099
+token_env = "KWORK_WEB_TOKEN"
+allow_scan = true
+
+[service]
+# Куда писать лог демона (journald — если ставишь systemd-юнит).
+log_path = "data/agent.log"
