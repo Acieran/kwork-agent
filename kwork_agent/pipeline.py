@@ -1,0 +1,218 @@
+"""Оркестрация: скан -> сохранение -> скоринг -> уведомления -> черновики.
+
+CLI и демон вызывают одни и те же методы — логика живёт здесь.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from .config import Config
+from .db import DB
+from .drafts import make_reply
+from .http import FetchError, RateLimited
+from .llm import LLMClient
+from .models import Project
+from .notify import Notifier, notice_from_row
+from .scoring import Profile, ScoringSettings, score_project
+from .source_kwork import KworkSource, utc_now_iso
+
+
+@dataclass
+class ScanResult:
+    fetched: int = 0
+    new: int = 0
+    updated: int = 0
+    scored: int = 0
+    notified: int = 0
+    errors: list[str] = field(default_factory=list)
+    per_category: Counter = field(default_factory=Counter)
+
+    def summary(self) -> str:
+        parts = [
+            f"получено {self.fetched}",
+            f"новых {self.new}",
+            f"обновлено {self.updated}",
+            f"оценено {self.scored}",
+            f"уведомлений {self.notified}",
+        ]
+        if self.errors:
+            parts.append(f"ошибок {len(self.errors)}")
+        return ", ".join(parts)
+
+
+class Pipeline:
+    def __init__(self, config: Config, db: DB | None = None) -> None:
+        self.config = config
+        self.db = db or DB(config.db_path)
+        self.profile = Profile.load(self._profile_path())
+        self.settings = ScoringSettings.from_config(config)
+        self.source = KworkSource(config)
+        self.llm = LLMClient(config)
+        self.notifier = Notifier(config, self.db)
+
+    # ------------------------------------------------------------------
+    def _profile_path(self) -> str:
+        return str(self.config.profile_path)
+
+    @property
+    def notify_threshold(self) -> float:
+        return float(self.config.get("scoring.notify_threshold", 55))
+
+    @property
+    def autodraft_threshold(self) -> float:
+        return float(self.config.get("scoring.autodraft_threshold", 75))
+
+    # ------------------------------------------------------------------
+    def scan(self, *, max_pages: int | None = None, score: bool = True) -> ScanResult:
+        """Один проход по площадке.
+
+        Инкрементальность: выдача отсортирована по свежести, поэтому если
+        несколько страниц подряд не дали новых заказов — дальше не листаем.
+        В установившемся режиме это 1–3 запроса на цикл вместо 28.
+        """
+        result = ScanResult()
+        if max_pages is not None:
+            self.source.max_pages = max_pages
+        stop_after = int(self.config.get("source.kwork.stop_after_known_pages", 2) or 0)
+        known_streak = 0
+        current_category: Any = object()
+        try:
+            for page in self.source.iter_pages():
+                if page.category != current_category:
+                    current_category = page.category
+                    known_streak = 0
+                page_new = 0
+                for project in page.projects:
+                    project_id, is_new = self.db.upsert_project(project)
+                    result.fetched += 1
+                    result.per_category[project.category_name or project.category_id] += 1
+                    if is_new:
+                        result.new += 1
+                        page_new += 1
+                        if score:
+                            self._score_one(project_id, project)
+                            result.scored += 1
+                    else:
+                        result.updated += 1
+
+                if stop_after:
+                    known_streak = 0 if page_new else known_streak + 1
+                    if known_streak >= stop_after:
+                        self.db.log_event(
+                            "scan_incremental_stop",
+                            payload={"page": page.page, "known_streak": known_streak},
+                        )
+                        break
+        except RateLimited as exc:
+            result.errors.append(f"лимит площадки: {exc}")
+            self.db.log_event("scan_rate_limited", payload={"error": str(exc)})
+        except FetchError as exc:
+            result.errors.append(f"сеть: {exc}")
+            self.db.log_event("scan_failed", payload={"error": str(exc)})
+
+        self.db.set_last_scan(utc_now_iso())
+        self.db.log_event(
+            "scan_done",
+            payload={
+                "fetched": result.fetched,
+                "new": result.new,
+                "errors": result.errors,
+            },
+        )
+        return result
+
+    def _score_one(self, project_id: int, project: Project) -> float:
+        score = score_project(project, self.profile, self.settings)
+        score.project_id = project_id
+        self.db.save_score(project_id, score)
+        return score.score
+
+    def rescore_all(self, *, limit: int = 5000) -> int:
+        """Пересчитать скоры после правки profile.toml."""
+        rows = self.db.list_projects(limit=limit)
+        count = 0
+        for row in rows:
+            project = _row_to_project(row)
+            self._score_one(int(row["id"]), project)
+            count += 1
+        return count
+
+    # ------------------------------------------------------------------
+    def notify_pending(self, *, threshold: float | None = None, limit: int = 25) -> int:
+        """Разослать уведомления по новым заказам выше порога."""
+        threshold = self.notify_threshold if threshold is None else threshold
+        rows = self.db.unnotified_above(threshold, limit=limit)
+        sent = 0
+        for row in rows:
+            notice = notice_from_row(row)
+            results = self.notifier.send(notice)
+            if any(v == "sent" for v in results.values()):
+                sent += 1
+        return sent
+
+    def draft(self, project_id: int, *, note: bool = True) -> tuple[str, str]:
+        """Черновик отклика. Возвращает (текст, модель).
+
+        При note=True карточка заказа дописывается в файл-инбокс, но заказ НЕ
+        помечается уведомлённым — иначе последующие пушы о нём заглохнут.
+        """
+        row = self.db.get_project(project_id)
+        if not row:
+            raise KeyError(f"заказ {project_id} не найден")
+        project = _row_to_project(row)
+        examples = [d["text"] for d in self._recent_drafts()]
+        text, model = make_reply(project, self.profile, llm=self.llm, examples=examples)
+        self.db.save_draft(project_id, text, model=model)
+        self.db.log_event("draft_created", project_id=project_id, payload={"model": model})
+        if note:
+            score_row = self.db.conn.execute(
+                "SELECT score, matched, reasons FROM scores WHERE project_id=?",
+                (project_id,),
+            ).fetchone()
+            notice = notice_from_row({**row, **(dict(score_row) if score_row else {})})
+            self.notifier.append_note(notice)
+        return text, model
+
+    def _recent_drafts(self, limit: int = 3) -> list[dict[str, Any]]:
+        rows = self.db.conn.execute(
+            "SELECT text FROM drafts ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    def is_quiet_now(self, now: datetime | None = None) -> bool:
+        return quiet_now(self.config, now)
+
+
+def quiet_now(config: Config, now: datetime | None = None) -> bool:
+    """Попадает ли текущее время в «тихие часы» из конфига."""
+    start, end = (config.get("scheduler.quiet_hours", ["23:30", "08:00"]) or [])[:2]
+    current = (now or datetime.now()).strftime("%H:%M")
+    if start > end:  # интервал через полночь
+        return current >= start or current < end
+    return start <= current < end
+
+
+def _row_to_project(row: dict[str, Any]) -> Project:
+    return Project(
+        source=row.get("source") or "kwork",
+        external_id=str(row.get("external_id") or ""),
+        title=row.get("title") or "",
+        description=row.get("description") or "",
+        url=row.get("url") or "",
+        category_id=str(row.get("category_id") or ""),
+        category_name=row.get("category_name") or "",
+        budget=row.get("budget"),
+        budget_max=row.get("budget_max"),
+        deadline_days=row.get("deadline_days"),
+        offers_count=row.get("offers_count"),
+        buyer=row.get("buyer") or "",
+        buyer_url=row.get("buyer_url") or "",
+        published_at=row.get("published_at") or "",
+        expires_at=row.get("expires_at") or "",
+        views=row.get("views"),
+    )

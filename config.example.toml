@@ -1,0 +1,69 @@
+# Конфигурация kwork-agent.
+# Скопируй в config.toml (`python -m kwork_agent init`) и правь под себя.
+# Секреты (токены, ключи) — только в переменных окружения, не здесь.
+
+[general]
+data_dir = "data"          # база, inbox.md, логи
+reports_dir = "reports"    # отчёты по рынку и карточки
+
+[source.kwork]
+enabled = true
+base_url = "https://kwork.ru/projects"
+# ID категорий Kwork. Пустой список = вся доска (рекомендуется на этапе
+# исследования спроса). 11 — Разработка и IT, 37 — Сервера и хостинг.
+# Остальные: 15 Дизайн, 5 Тексты, 17 SEO, 45 Соцсети, 7 Аудио/видео, 83 Бизнес.
+categories = []
+max_pages = 30             # 336 активных заказов ≈ 28 страниц по 12
+stop_after_known_pages = 2 # столько «пустых» страниц подряд — и скан останавливается
+request_delay_seconds = 3  # базовая пауза между запросами
+jitter_seconds = 2         # случайная добавка к паузе
+max_retries = 3
+timeout_seconds = 25
+
+[scoring]
+profile_path = "profile.toml"
+notify_threshold = 55          # с какого скора присылать уведомление
+autodraft_threshold = 75       # с какого скора готовить черновик автоматически
+preferred_categories = [11, 37, 38, 39, 40, 41]
+penalize_offer_overflow = 25   # штраф, если откликов уже больше N
+price_min = 5000
+saturation = 45                # суммарный вес навыков = «полное покрытие»
+core_weight = 8                # навык с таким весом считается профильным
+skill_scale = 70               # максимум баллов за навыки (остальное — бонусы)
+
+[notify]
+# Порядок важен: desktop — всплывашка, file — append в data/inbox.md.
+channels = ["desktop", "file"]
+
+[notify.desktop]
+enabled = true
+urgency_threshold = 75   # с этого скора уведомление «критичное»
+
+[notify.file]
+enabled = true
+path = "data/inbox.md"
+
+# Telegram в РФ часто недоступен напрямую. Включай, если есть прокси/VPN.
+[notify.telegram]
+enabled = false
+token_env = "KWORK_TG_TOKEN"
+chat_id_env = "KWORK_TG_CHAT_ID"
+
+[notify.webhook]
+enabled = false
+url_env = "KWORK_WEBHOOK_URL"
+
+[llm]
+# Любой OpenAI-совместимый API. Без ключа работает offline-шаблон.
+enabled = true
+base_url = "https://api.deepseek.com/v1"
+model = "deepseek-chat"
+api_key_env = "DEEPSEEK_API_KEY"
+max_tokens = 700
+temperature = 0.6
+timeout_seconds = 60
+
+[scheduler]
+interval_seconds = 600          # скан каждые 10 минут
+quiet_hours = ["23:30", "08:00"]
+notify_on_quiet_only_above = 85 # ночью будят только горячие заказы

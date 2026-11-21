@@ -1,0 +1,18 @@
+# Данные и секреты
+data/
+reports/
+!data/.gitkeep
+!reports/.gitkeep
+config.toml
+.env
+*.db
+*.db-wal
+*.db-shm
+.recon/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.idea/
+.vscode/

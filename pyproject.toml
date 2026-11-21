@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kwork-agent"
+version = "0.1.0"
+description = "Сбор заказов Kwork, скоринг под профиль, AI-черновики откликов и уведомления"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = []
+
+[project.scripts]
+kwork-agent = "kwork_agent.cli:main"
+
+[tool.setuptools]
+packages = ["kwork_agent"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]

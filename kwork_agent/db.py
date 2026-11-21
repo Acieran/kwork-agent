@@ -1,0 +1,331 @@
+"""SQLite-хранилище: заказы, скоры, черновики, уведомления, события."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable
+
+from .models import Project, Score
+
+SCHEMA_VERSION = 1
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS projects (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    source        TEXT    NOT NULL,
+    external_id   TEXT    NOT NULL,
+    url           TEXT,
+    title         TEXT    NOT NULL,
+    description   TEXT,
+    category_id   TEXT,
+    category_name TEXT,
+    budget        REAL,
+    budget_max    REAL,
+    deadline_days INTEGER,
+    offers_count  INTEGER,
+    buyer         TEXT,
+    buyer_url     TEXT,
+    published_at  TEXT,
+    expires_at    TEXT,
+    views         INTEGER,
+    raw_json      TEXT,
+    first_seen_at TEXT NOT NULL,
+    last_seen_at  TEXT NOT NULL,
+    UNIQUE(source, external_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_projects_published ON projects(published_at DESC);
+CREATE INDEX IF NOT EXISTS idx_projects_category  ON projects(category_id);
+
+CREATE TABLE IF NOT EXISTS scores (
+    project_id  INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    score       REAL    NOT NULL,
+    matched     TEXT,
+    reasons     TEXT,
+    computed_at TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_scores_value ON scores(score DESC);
+
+CREATE TABLE IF NOT EXISTS drafts (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    kind       TEXT    NOT NULL DEFAULT 'reply',
+    model      TEXT,
+    text       TEXT    NOT NULL,
+    created_at TEXT    NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    channel    TEXT    NOT NULL,
+    status     TEXT    NOT NULL,
+    error      TEXT,
+    created_at TEXT    NOT NULL,
+    UNIQUE(project_id, channel)
+);
+
+CREATE TABLE IF NOT EXISTS events (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT NOT NULL,
+    project_id INTEGER,
+    payload    TEXT,
+    created_at TEXT NOT NULL
+);
+"""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+class DB:
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(self.path)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA foreign_keys=ON")
+        self.conn.executescript(SCHEMA)
+        self._set_meta("schema_version", str(SCHEMA_VERSION))
+
+    def close(self) -> None:
+        self.conn.close()
+
+    def __enter__(self) -> "DB":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    # --- meta -----------------------------------------------------------
+    def _set_meta(self, key: str, value: str) -> None:
+        self.conn.execute(
+            "INSERT INTO meta(key, value) VALUES(?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value),
+        )
+        self.conn.commit()
+
+    def get_meta(self, key: str, default: str | None = None) -> str | None:
+        row = self.conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    # --- projects -------------------------------------------------------
+    def upsert_project(self, project: Project) -> tuple[int, bool]:
+        """Возвращает (id, is_new). Существующий заказ обновляет last_seen_at."""
+        now = _now()
+        row = project.to_row()
+        existing = self.conn.execute(
+            "SELECT id FROM projects WHERE source=? AND external_id=?",
+            (project.source, project.external_id),
+        ).fetchone()
+        if existing:
+            self.conn.execute(
+                """UPDATE projects SET
+                     url=?, title=?, description=?, category_id=?, category_name=?,
+                     budget=?, budget_max=?, deadline_days=?, offers_count=?,
+                     buyer=?, buyer_url=?, published_at=?, expires_at=?, views=?,
+                     last_seen_at=?
+                   WHERE id=?""",
+                (
+                    row["url"], row["title"], row["description"], row["category_id"],
+                    row["category_name"], row["budget"], row["budget_max"],
+                    row["deadline_days"], row["offers_count"], row["buyer"],
+                    row["buyer_url"], row["published_at"], row["expires_at"],
+                    row["views"], now, existing["id"],
+                ),
+            )
+            self.conn.commit()
+            return int(existing["id"]), False
+
+        cursor = self.conn.execute(
+            """INSERT INTO projects(
+                 source, external_id, url, title, description, category_id,
+                 category_name, budget, budget_max, deadline_days, offers_count,
+                 buyer, buyer_url, published_at, expires_at, views, raw_json,
+                 first_seen_at, last_seen_at
+               ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                project.source, project.external_id, row["url"], row["title"],
+                row["description"], row["category_id"], row["category_name"],
+                row["budget"], row["budget_max"], row["deadline_days"],
+                row["offers_count"], row["buyer"], row["buyer_url"],
+                row["published_at"], row["expires_at"], row["views"],
+                json.dumps(project.raw, ensure_ascii=False), now, now,
+            ),
+        )
+        self.conn.commit()
+        return int(cursor.lastrowid or 0), True
+
+    def get_project(self, project_id: int) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT * FROM projects WHERE id=?", (project_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    # --- scores ---------------------------------------------------------
+    def save_score(self, project_id: int, score: Score) -> None:
+        self.conn.execute(
+            """INSERT INTO scores(project_id, score, matched, reasons, computed_at)
+               VALUES (?,?,?,?,?)
+               ON CONFLICT(project_id) DO UPDATE SET
+                 score=excluded.score, matched=excluded.matched,
+                 reasons=excluded.reasons, computed_at=excluded.computed_at""",
+            (
+                project_id,
+                round(score.score, 2),
+                json.dumps(score.matched, ensure_ascii=False),
+                json.dumps(score.reasons, ensure_ascii=False),
+                _now(),
+            ),
+        )
+        self.conn.commit()
+
+    def list_projects(
+        self,
+        *,
+        min_score: float | None = None,
+        limit: int = 20,
+        since: str | None = None,
+        unscored: bool = False,
+        only_not_notified: bool = False,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if min_score is not None:
+            clauses.append("s.score >= ?")
+            params.append(min_score)
+        if since:
+            clauses.append("p.first_seen_at >= ?")
+            params.append(since)
+        if unscored:
+            clauses.append("s.project_id IS NULL")
+        if only_not_notified:
+            clauses.append(
+                "NOT EXISTS (SELECT 1 FROM notifications n WHERE n.project_id = p.id)"
+            )
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+        rows = self.conn.execute(
+            f"""SELECT p.*, s.score, s.matched, s.reasons
+                FROM projects p
+                LEFT JOIN scores s ON s.project_id = p.id
+                {where}
+                ORDER BY COALESCE(s.score, -1) DESC, p.published_at DESC
+                LIMIT ?""",
+            params,
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def unnotified_above(self, threshold: float, limit: int = 50) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            """SELECT p.*, s.score, s.matched, s.reasons
+               FROM projects p
+               JOIN scores s ON s.project_id = p.id
+               WHERE s.score >= ?
+                 AND NOT EXISTS (
+                     SELECT 1 FROM notifications n WHERE n.project_id = p.id
+                 )
+               ORDER BY s.score DESC, p.published_at DESC
+               LIMIT ?""",
+            (threshold, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def already_notified(self, project_id: int, channel: str) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM notifications WHERE project_id=? AND channel=?",
+            (project_id, channel),
+        ).fetchone()
+        return row is not None
+
+    def mark_notified(
+        self, project_id: int, channel: str, status: str = "sent", error: str | None = None
+    ) -> None:
+        self.conn.execute(
+            """INSERT INTO notifications(project_id, channel, status, error, created_at)
+               VALUES (?,?,?,?,?)
+               ON CONFLICT(project_id, channel) DO UPDATE SET
+                 status=excluded.status, error=excluded.error,
+                 created_at=excluded.created_at""",
+            (project_id, channel, status, error, _now()),
+        )
+        self.conn.commit()
+
+    # --- drafts ---------------------------------------------------------
+    def save_draft(
+        self, project_id: int, text: str, *, kind: str = "reply", model: str = ""
+    ) -> int:
+        cursor = self.conn.execute(
+            "INSERT INTO drafts(project_id, kind, model, text, created_at) VALUES (?,?,?,?,?)",
+            (project_id, kind, model, text, _now()),
+        )
+        self.conn.commit()
+        return int(cursor.lastrowid or 0)
+
+    def latest_draft(self, project_id: int, kind: str = "reply") -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT * FROM drafts WHERE project_id=? AND kind=? ORDER BY id DESC LIMIT 1",
+            (project_id, kind),
+        ).fetchone()
+        return dict(row) if row else None
+
+    # --- events ---------------------------------------------------------
+    def log_event(
+        self, kind: str, *, project_id: int | None = None, payload: dict[str, Any] | None = None
+    ) -> None:
+        self.conn.execute(
+            "INSERT INTO events(kind, project_id, payload, created_at) VALUES (?,?,?,?)",
+            (kind, project_id, json.dumps(payload or {}, ensure_ascii=False), _now()),
+        )
+        self.conn.commit()
+
+    # --- аналитика ------------------------------------------------------
+    def stats(self) -> dict[str, Any]:
+        def one(sql: str, params: Iterable[Any] = ()) -> Any:
+            row = self.conn.execute(sql, tuple(params)).fetchone()
+            return row[0] if row else 0
+
+        return {
+            "projects": one("SELECT COUNT(*) FROM projects"),
+            "scored": one("SELECT COUNT(*) FROM scores"),
+            "drafts": one("SELECT COUNT(*) FROM drafts"),
+            "notifications": one("SELECT COUNT(*) FROM notifications"),
+            "new_24h": one(
+                "SELECT COUNT(*) FROM projects WHERE first_seen_at >= datetime('now','-1 day')"
+            ),
+            "avg_score": round(one("SELECT COALESCE(AVG(score),0) FROM scores") or 0, 1),
+            "last_scan": self.get_meta("last_scan_at", "—"),
+        }
+
+    def by_category(self, since: str | None = None) -> list[dict[str, Any]]:
+        sql = """SELECT category_name, COUNT(*) AS n, AVG(budget) AS avg_budget
+                 FROM projects {where} GROUP BY category_name ORDER BY n DESC"""
+        where = "WHERE first_seen_at >= ?" if since else ""
+        params = (since,) if since else ()
+        return [dict(r) for r in self.conn.execute(sql.format(where=where), params)]
+
+    def recent_descriptions(self, since: str | None = None, limit: int = 500) -> list[dict[str, Any]]:
+        where = "WHERE first_seen_at >= ?" if since else ""
+        params: list[Any] = [since] if since else []
+        params.append(limit)
+        rows = self.conn.execute(
+            f"""SELECT title, description, budget, category_name
+                FROM projects {where} ORDER BY id DESC LIMIT ?""",
+            params,
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_last_scan(self, when: str | None = None) -> None:
+        self._set_meta("last_scan_at", when or _now())

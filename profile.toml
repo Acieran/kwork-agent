@@ -1,0 +1,165 @@
+# Профиль исполнителя для скоринга заказов.
+# Чем выше weight — тем важнее навык. aliases — синонимы/сленг/опечатки.
+#
+# Настройка под себя: уберите лишнее, добавьте своё. Это главный файл
+# «настройки под меня», остальное — механика.
+
+[profile]
+name = "DevOps / SRE инженер (банковский финтех)"
+summary = """
+Инфраструктурный инженер: Linux, Kubernetes, IaC, CI/CD, мониторинг и
+отказоустойчивость в банковской среде. Работаю с миграциями, автоматизацией
+рутины, разбором инцидентов, настройкой пайплайнов и observability.
+"""
+price_min = 5000
+
+# ---------------------------------------------------------------------------
+# Навыки: weight — вклад в релевантность (сумма весов ≈ 100 при полном совпадении)
+# ---------------------------------------------------------------------------
+
+[[skill]]
+name = "kubernetes"
+weight = 12
+aliases = ["k8s", "кубер", "кубернетес", "kubernetes", "kube", "кластер k8s"]
+
+[[skill]]
+name = "terraform"
+weight = 10
+aliases = ["terraform", "терраформ", "iac", "инфраструктура как код"]
+
+[[skill]]
+name = "ansible"
+weight = 10
+aliases = ["ansible", "ансибл", "плейбук", "playbook"]
+
+[[skill]]
+name = "ci/cd"
+weight = 10
+aliases = ["ci/cd", "cicd", "gitlab ci", "gitlab-ci", "jenkins", "дженкинс", "пайплайн", "pipeline", "деплой", "deploy"]
+
+[[skill]]
+name = "docker"
+weight = 8
+aliases = ["docker", "докер", "контейнер", "container", "docker-compose", "containerd"]
+
+[[skill]]
+name = "linux"
+weight = 8
+aliases = ["linux", "линукс", "ubuntu", "debian", "centos", "rhel", "red hat", "bash", "shell"]
+
+[[skill]]
+name = "monitoring"
+weight = 8
+aliases = ["prometheus", "прометеус", "grafana", "графана", "zabbix", "заббикс", "мониторинг", "observability", "наблюдаемость"]
+
+[[skill]]
+name = "logging"
+weight = 6
+aliases = ["elk", "elasticsearch", "kibana", "logstash", "loki", "логирование", "логи"]
+
+[[skill]]
+name = "gitlab"
+weight = 6
+aliases = ["gitlab", "гитлаб", "git", "гит", "версионирование"]
+
+[[skill]]
+name = "kafka"
+weight = 6
+aliases = ["kafka", "кафка", "rabbitmq", "rabbit", "брокер сообщений", "message broker"]
+
+[[skill]]
+name = "postgresql"
+weight = 6
+aliases = ["postgres", "postgresql", "постгрес", "pg", "база данных", "бд", "sql"]
+
+[[skill]]
+name = "python"
+weight = 6
+aliases = ["python", "питон", "питон", "скрипт", "автоматизация"]
+
+[[skill]]
+name = "nginx"
+weight = 5
+aliases = ["nginx", "нгинкс", "haproxy", "балансировщик", "reverse proxy"]
+
+[[skill]]
+name = "vault_secrets"
+weight = 5
+aliases = ["vault", "секреты", "secrets", "keycloak", "аутентификация", "sso"]
+
+[[skill]]
+name = "sre"
+weight = 5
+aliases = ["sre", "отказоустойчивость", "high load", "нагрузк", "авария", "инцидент", "дежурств", "sla", "slo"]
+
+[[skill]]
+name = "cloud"
+weight = 6
+aliases = ["yandex cloud", "яндекс облак", "aws", "azure", "vk cloud", "облак", "cloud", "s3", "виртуализац", "vmware", "proxmox"]
+
+[[skill]]
+name = "banking"
+weight = 6
+aliases = ["банк", "финтех", "fintech", "платеж", "эквайринг", "pci dss", "152-фз", "цб рф", "биллинг"]
+
+[[skill]]
+name = "migration"
+weight = 5
+aliases = ["миграц", "переезд", "перенос", "обновление кластера", "upgrade"]
+
+[[skill]]
+name = "security"
+weight = 5
+aliases = ["безопасн", "security", "hardening", "аудит доступа", "уязвим"]
+
+# ---------------------------------------------------------------------------
+# Стоп-темы: сильно снижают скор (считаются по границам слов)
+# ---------------------------------------------------------------------------
+
+[[negative_term]]
+term = "wordpress"
+penalty = 30
+
+[[negative_term]]
+term = "вёрстка"
+penalty = 25
+
+[[negative_term]]
+term = "верстка"
+penalty = 25
+
+[[negative_term]]
+term = "дизайн"
+penalty = 25
+
+[[negative_term]]
+term = "seo"
+penalty = 25
+
+[[negative_term]]
+term = "1с"
+penalty = 30
+
+[[negative_term]]
+term = "битрикс"
+penalty = 30
+
+[[negative_term]]
+term = "аватарк"
+penalty = 25
+
+[[negative_term]]
+term = "нейросет"
+penalty = 12
+
+[[negative_term]]
+term = "реферат"
+penalty = 30
+
+[[negative_term]]
+term = "курсов"
+penalty = 25
+
+[[negative_term]]
+term = "бесплатно"
+penalty = 20
