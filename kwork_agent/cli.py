@@ -145,6 +145,11 @@ def cmd_cards(args: argparse.Namespace, config: Config) -> int:
 
 
 def cmd_serve(args: argparse.Namespace, config: Config) -> int:
+    # Демон пишет и в stdout, и в файл: `logs` должен работать независимо от того,
+    # запущен он через супервизор или руками в терминале.
+    log_file = _service_log_path(config)
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    setup_logging(args.log_level, log_file=str(log_file))
     return serve(
         config,
         interval=args.interval,
@@ -327,6 +332,12 @@ def _service_status(manager: ServiceManager) -> tuple[bool, str]:
         render_text(snap),
     ]
     return data["running"] or snap["health"] != "stopped", "\n".join(lines)
+
+
+def _service_log_path(config: Config) -> Path:
+    raw = str(config.get("service.log_path", "data/agent.log"))
+    path = Path(raw)
+    return path if path.is_absolute() else config.root / raw
 
 
 # ---------------------------------------------------------------------------
