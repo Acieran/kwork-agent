@@ -80,3 +80,17 @@ timeout_seconds = 60
 interval_seconds = 600          # скан каждые 10 минут
 quiet_hours = ["23:30", "08:00"]
 notify_on_quiet_only_above = 85 # ночью будят только горячие заказы
+
+[web]
+# Локальный дашборд: состояние, пауза/резюме, запуск скана, тест пуша.
+# Слушает только loopback. Если задать KWORK_WEB_TOKEN в .env — дашборд
+# начнёт требовать токен (?token=... или заголовок X-Token).
+enabled = true
+host = "127.0.0.1"
+port = 8099
+token_env = "KWORK_WEB_TOKEN"
+allow_scan = true
+
+[service]
+# Куда писать лог демона (journald — если ставишь systemd-юнит).
+log_path = "data/agent.log"

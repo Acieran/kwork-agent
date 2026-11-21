@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from .config import Config
@@ -19,6 +19,7 @@ from .models import Project
 from .notify import Notifier, notice_from_row
 from .scoring import Profile, ScoringSettings, score_project
 from .source_kwork import KworkSource, utc_now_iso
+from .status import PAUSED_KEY, PAUSED_UNTIL_KEY, PAUSE_REASON_KEY, utc_now
 
 
 @dataclass
@@ -186,6 +187,37 @@ class Pipeline:
     # ------------------------------------------------------------------
     def is_quiet_now(self, now: datetime | None = None) -> bool:
         return quiet_now(self.config, now)
+
+    # ------------------------------------------------------------------
+    def is_paused(self) -> bool:
+        """Пауза уведомлений. Истёкший срок паузы снимается сам."""
+        if self.db.get_meta(PAUSED_KEY) != "1":
+            return False
+        until = self.db.get_meta(PAUSED_UNTIL_KEY)
+        if until:
+            try:
+                deadline = datetime.fromisoformat(until)
+            except ValueError:
+                deadline = None
+            if deadline and deadline <= utc_now():
+                self.resume()
+                return False
+        return True
+
+    def pause(self, minutes: int | None = None, reason: str = "") -> str:
+        """Ставит уведомления на паузу. Возвращает момент окончания или ''."""
+        until = (utc_now() + timedelta(minutes=minutes)).isoformat() if minutes else ""
+        self.db.set_meta(PAUSED_KEY, "1")
+        self.db.set_meta(PAUSED_UNTIL_KEY, until)
+        self.db.set_meta(PAUSE_REASON_KEY, reason)
+        self.db.log_event("paused", payload={"until": until, "reason": reason})
+        return until
+
+    def resume(self) -> None:
+        self.db.set_meta(PAUSED_KEY, "0")
+        self.db.set_meta(PAUSED_UNTIL_KEY, "")
+        self.db.set_meta(PAUSE_REASON_KEY, "")
+        self.db.log_event("resumed")
 
 
 def quiet_now(config: Config, now: datetime | None = None) -> bool:

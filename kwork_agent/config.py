@@ -71,6 +71,16 @@ DEFAULTS: dict[str, Any] = {
         "timeout_seconds": 60,
         "daily_budget_rub": 0,
     },
+    "web": {
+        "enabled": True,
+        "host": "127.0.0.1",
+        "port": 8099,
+        "token_env": "KWORK_WEB_TOKEN",
+        "allow_scan": True,
+    },
+    "service": {
+        "log_path": "data/agent.log",
+    },
     "scheduler": {
         "interval_seconds": 600,
         "quiet_hours": ["23:30", "08:00"],
@@ -114,7 +124,9 @@ class Config:
     def __init__(self, raw: dict[str, Any], path: Path | None = None) -> None:
         self.raw = raw
         self.path = path
-        self.root = path.parent if path else Path.cwd()
+        # Абсолютный корень: от него строятся пути в systemd-юните,
+        # логах и PID-файле, а относительные пути там недопустимы.
+        self.root = (path.parent if path else Path.cwd()).resolve()
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> "Config":

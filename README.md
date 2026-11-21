@@ -48,7 +48,13 @@ python3 -m kwork_agent serve --once
 | `draft <id>` | генерирует черновик отклика и кладёт в `data/inbox.md` |
 | `report --days 30` | отчёт по рынку: категории, бюджеты, частые темы |
 | `cards --limit 10` | черновики карточек кворков под темы со спросом |
-| `serve` | демон: скан по расписанию + уведомления + авто-черновики |
+| `serve --dashboard` | демон: скан по расписанию, уведомления, веб-дашборд |
+| `status` | состояние службы, базы и каналов (exit 3 если не работает) |
+| `doctor` | самодиагностика: config, профиль, БД, каналы, LLM, диск |
+| `pause --minutes 60` / `resume` | пауза и снятие паузы уведомлений |
+| `service start\|stop\|restart\|status\|logs` | управление фоновым процессом |
+| `service install --start` | поставить systemd-юнит в `~/.config/systemd/user` |
+| `logs -n 100` | хвост лога демона |
 | `rescore` | пересчитать скоры после правки `profile.toml` |
 | `stats` | статистика базы |
 | `notify-test` | проверить каналы уведомлений |
@@ -70,6 +76,33 @@ python3 -m kwork_agent serve --once
   интеграции/API, LLM-приложения, поддержка серверов и CI/CD для чужих
   проектов**. Добавлять навыки — в `profile.toml` (`[[skill]]`), затем
   `python3 -m kwork_agent rescore`.
+
+## Служба и контроль
+
+Не cron, а один долгоживущий процесс: он сам держит интервал, тихие часы,
+дедупликацию уведомлений и heartbeat.
+
+```bash
+kwork-agent service start      # запуск в фоне (PID-супервизор, работает везде)
+kwork-agent service status     # pid, порт, состояние
+kwork-agent service logs -n 50
+kwork-agent service install --start   # если есть systemd --user — автозапуск
+```
+
+Дашборд на **http://127.0.0.1:8099** (поднимается вместе с `--dashboard`):
+статус, счётчики, готовность каналов, топ заказов, хвост лога и кнопки
+`Сканировать`, `Пауза 1 ч`, `Снять паузу`, `Тест пуша`.
+
+Контроль без браузера:
+
+```bash
+kwork-agent status    # human-readable; код выхода годится для мониторинга
+kwork-agent doctor    # ✅/⚠️/❌ по каждому узлу
+kwork-agent pause --minutes 120 --reason "уезжаю"
+```
+
+Подробности — [docs/OPERATIONS.md](docs/OPERATIONS.md): оба способа запуска,
+переезд с cron, API дашборда, правила здоровья и таблица «что делать, если».
 
 ## Настройка под себя
 
@@ -159,34 +192,13 @@ curl -X POST https://api.day.app/push -H "Content-Type: application/json" \
 
 ## Автозапуск
 
-systemd (user):
-
-```ini
-# ~/.config/systemd/user/kwork-agent.service
-[Unit]
-Description=kwork-agent
-
-[Service]
-WorkingDirectory=%h/kwork-agent
-ExecStart=/usr/bin/python3 -m kwork_agent serve --interval 600
-Environment=DEEPSEEK_API_KEY=%h/kwork-agent/.env
-Restart=always
-
-[Install]
-WantedBy=default.target
-```
-
 ```bash
-systemctl --user daemon-reload
-systemctl --user enable --now kwork-agent
-journalctl --user -u kwork-agent -f
+kwork-agent service install --start   # systemd --user, автозапуск при логине
 ```
 
-cron (если демон не нужен):
-
-```cron
-*/10 * * * * cd $HOME/kwork-agent && /usr/bin/python3 -m kwork_agent serve --once >> data/cron.log 2>&1
-```
+Если user-сессии systemd нет (контейнер, песочница, WSL) — `service start`
+и автозапуск средствами окружения. Готовый юнит лежит в
+`deploy/kwork-agent.service.example`.
 
 ## Тесты
 

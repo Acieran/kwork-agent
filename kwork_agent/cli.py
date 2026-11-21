@@ -16,6 +16,8 @@ from .pipeline import Pipeline
 from .report import build_cards, build_report
 from .scheduler import serve, setup_logging
 from .scoring import Profile
+from .service import ServiceManager
+from .status import doctor, doctor_ok, render_text, snapshot
 
 
 def _money(value: float | None) -> str:
@@ -148,6 +150,7 @@ def cmd_serve(args: argparse.Namespace, config: Config) -> int:
         interval=args.interval,
         max_cycles=1 if args.once else None,
         autodraft=not args.no_autodraft,
+        dashboard=getattr(args, "dashboard", False),
     )
 
 
@@ -230,6 +233,103 @@ def cmd_init(args: argparse.Namespace, config: Config) -> int:
 
 
 # ---------------------------------------------------------------------------
+def cmd_status(args: argparse.Namespace, config: Config) -> int:
+    db = DB(config.db_path)
+    try:
+        snap = snapshot(config, db)
+    finally:
+        db.close()
+    print(render_text(snap))
+    if config.get("web.enabled", True):
+        host = config.get("web.host", "127.0.0.1")
+        port = config.get("web.port", 8099)
+        print(f"\nДашборд: http://{host}:{port}")
+    return 0 if snap["health"] in ("ok", "paused") else 3
+
+
+def cmd_doctor(args: argparse.Namespace, config: Config) -> int:
+    db = DB(config.db_path)
+    try:
+        checks = doctor(config, db)
+    finally:
+        db.close()
+    icons = {"ok": "✅", "warn": "⚠️ ", "error": "❌"}
+    for level, name, detail in checks:
+        print(f"{icons.get(level, '•')} {name:<18} {detail}")
+    ok = doctor_ok(checks)
+    print("\nВсё в порядке." if ok else "\nЕсть ошибки — см. строки ❌.")
+    return 0 if ok else 1
+
+
+def cmd_pause(args: argparse.Namespace, config: Config) -> int:
+    pipeline = Pipeline(config)
+    try:
+        until = pipeline.pause(args.minutes, args.reason)
+    finally:
+        pipeline.db.close()
+    if until:
+        print(f"Уведомления на паузе до {until}")
+    else:
+        print("Уведомления на паузе до снятия (`kwork-agent resume`)")
+    return 0
+
+
+def cmd_resume(args: argparse.Namespace, config: Config) -> int:
+    pipeline = Pipeline(config)
+    try:
+        pipeline.resume()
+    finally:
+        pipeline.db.close()
+    print("Пауза снята, уведомления снова работают")
+    return 0
+
+
+def cmd_logs(args: argparse.Namespace, config: Config) -> int:
+    manager = ServiceManager(config)
+    print(manager.logs(args.lines))
+    return 0
+
+
+def cmd_service(args: argparse.Namespace, config: Config) -> int:
+    manager = ServiceManager(config)
+    action = args.action
+
+    if action == "start":
+        ok, message = manager.start()
+    elif action == "stop":
+        ok, message = manager.stop()
+    elif action == "restart":
+        ok, message = manager.restart()
+    elif action == "logs":
+        print(manager.logs(args.lines))
+        return 0
+    elif action == "install":
+        ok, message = manager.install_systemd(start=args.start)
+    elif action == "uninstall":
+        ok, message = manager.uninstall_systemd()
+    else:  # status
+        ok, message = _service_status(manager)
+    print(message)
+    return 0 if ok else 1
+
+
+def _service_status(manager: ServiceManager) -> tuple[bool, str]:
+    data = manager.status()
+    snap = data["snapshot"]
+    lines = [
+        f"Процесс: {'запущен' if data['running'] else 'остановлен'}"
+        + (f", pid {data['pid']}" if data["pid"] else ""),
+        f"Дашборд: {data['url']} {'(отвечает)' if data['port_open'] else '(не отвечает)'}",
+        f"Лог: {data['log_path']}",
+        f"PID-файл: {data['pid_path']}",
+        f"systemd user-сессия: {'доступна' if data['systemd_available'] else 'недоступна'}",
+        "",
+        render_text(snap),
+    ]
+    return data["running"] or snap["health"] != "stopped", "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
 def _profile_path(config: Config) -> Path:
     return config.profile_path
 
@@ -275,7 +375,36 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--interval", type=int, default=None, help="секунд между сканами")
     p_serve.add_argument("--once", action="store_true", help="один цикл и выход")
     p_serve.add_argument("--no-autodraft", action="store_true")
+    p_serve.add_argument("--dashboard", action="store_true", help="поднять веб-дашборд")
     p_serve.set_defaults(func=cmd_serve)
+
+    p_status = sub.add_parser("status", help="состояние службы, базы и каналов")
+    p_status.set_defaults(func=cmd_status)
+
+    p_doctor = sub.add_parser("doctor", help="самодиагностика окружения")
+    p_doctor.set_defaults(func=cmd_doctor)
+
+    p_pause = sub.add_parser("pause", help="поставить уведомления на паузу")
+    p_pause.add_argument("--minutes", type=int, default=None, help="на сколько минут")
+    p_pause.add_argument("--reason", default="", help="причина паузы")
+    p_pause.set_defaults(func=cmd_pause)
+
+    p_resume = sub.add_parser("resume", help="снять паузу уведомлений")
+    p_resume.set_defaults(func=cmd_resume)
+
+    p_logs = sub.add_parser("logs", help="хвост лога демона")
+    p_logs.add_argument("-n", "--lines", type=int, default=50)
+    p_logs.set_defaults(func=cmd_logs)
+
+    p_service = sub.add_parser("service", help="управление фоновым процессом")
+    p_service.add_argument(
+        "action",
+        choices=["start", "stop", "restart", "status", "logs", "install", "uninstall"],
+    )
+    p_service.add_argument("-n", "--lines", type=int, default=50)
+    p_service.add_argument("--start", action="store_true",
+                           help="для install: сразу включить службу")
+    p_service.set_defaults(func=cmd_service)
 
     p_stats = sub.add_parser("stats", help="статистика базы")
     p_stats.set_defaults(func=cmd_stats)

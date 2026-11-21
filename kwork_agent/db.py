@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+import functools
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -84,6 +86,21 @@ CREATE TABLE IF NOT EXISTS events (
 """
 
 
+def synchronized(method):
+    """Сериализует доступ к соединению SQLite между потоками.
+
+    Соединение открыто с check_same_thread=False, потому что веб-дашборд
+    читает базу из своих потоков, пока планировщик пишет из основного.
+    """
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
@@ -92,13 +109,15 @@ class DB:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(self.path)
+        self.conn = sqlite3.connect(self.path, check_same_thread=False)
+        self._lock = threading.RLock()
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.executescript(SCHEMA)
         self._set_meta("schema_version", str(SCHEMA_VERSION))
 
+    @synchronized
     def close(self) -> None:
         self.conn.close()
 
@@ -109,6 +128,7 @@ class DB:
         self.close()
 
     # --- meta -----------------------------------------------------------
+    @synchronized
     def _set_meta(self, key: str, value: str) -> None:
         self.conn.execute(
             "INSERT INTO meta(key, value) VALUES(?, ?) "
@@ -117,11 +137,18 @@ class DB:
         )
         self.conn.commit()
 
+    @synchronized
+    def set_meta(self, key: str, value: str) -> None:
+        """Публичная запись метаданных (состояние демона, пауза, heartbeat)."""
+        self._set_meta(key, value)
+
+    @synchronized
     def get_meta(self, key: str, default: str | None = None) -> str | None:
         row = self.conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
         return row["value"] if row else default
 
     # --- projects -------------------------------------------------------
+    @synchronized
     def upsert_project(self, project: Project) -> tuple[int, bool]:
         """Возвращает (id, is_new). Существующий заказ обновляет last_seen_at."""
         now = _now()
@@ -168,6 +195,7 @@ class DB:
         self.conn.commit()
         return int(cursor.lastrowid or 0), True
 
+    @synchronized
     def get_project(self, project_id: int) -> dict[str, Any] | None:
         row = self.conn.execute(
             "SELECT * FROM projects WHERE id=?", (project_id,)
@@ -175,6 +203,7 @@ class DB:
         return dict(row) if row else None
 
     # --- scores ---------------------------------------------------------
+    @synchronized
     def save_score(self, project_id: int, score: Score) -> None:
         self.conn.execute(
             """INSERT INTO scores(project_id, score, matched, reasons, computed_at)
@@ -192,6 +221,7 @@ class DB:
         )
         self.conn.commit()
 
+    @synchronized
     def list_projects(
         self,
         *,
@@ -228,6 +258,7 @@ class DB:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    @synchronized
     def unnotified_above(self, threshold: float, limit: int = 50) -> list[dict[str, Any]]:
         rows = self.conn.execute(
             """SELECT p.*, s.score, s.matched, s.reasons
@@ -243,6 +274,7 @@ class DB:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    @synchronized
     def already_notified(self, project_id: int, channel: str) -> bool:
         row = self.conn.execute(
             "SELECT 1 FROM notifications WHERE project_id=? AND channel=?",
@@ -250,6 +282,7 @@ class DB:
         ).fetchone()
         return row is not None
 
+    @synchronized
     def mark_notified(
         self, project_id: int, channel: str, status: str = "sent", error: str | None = None
     ) -> None:
@@ -264,6 +297,7 @@ class DB:
         self.conn.commit()
 
     # --- drafts ---------------------------------------------------------
+    @synchronized
     def save_draft(
         self, project_id: int, text: str, *, kind: str = "reply", model: str = ""
     ) -> int:
@@ -274,6 +308,7 @@ class DB:
         self.conn.commit()
         return int(cursor.lastrowid or 0)
 
+    @synchronized
     def latest_draft(self, project_id: int, kind: str = "reply") -> dict[str, Any] | None:
         row = self.conn.execute(
             "SELECT * FROM drafts WHERE project_id=? AND kind=? ORDER BY id DESC LIMIT 1",
@@ -282,6 +317,7 @@ class DB:
         return dict(row) if row else None
 
     # --- events ---------------------------------------------------------
+    @synchronized
     def log_event(
         self, kind: str, *, project_id: int | None = None, payload: dict[str, Any] | None = None
     ) -> None:
@@ -292,6 +328,7 @@ class DB:
         self.conn.commit()
 
     # --- аналитика ------------------------------------------------------
+    @synchronized
     def stats(self) -> dict[str, Any]:
         def one(sql: str, params: Iterable[Any] = ()) -> Any:
             row = self.conn.execute(sql, tuple(params)).fetchone()
@@ -309,6 +346,7 @@ class DB:
             "last_scan": self.get_meta("last_scan_at", "—"),
         }
 
+    @synchronized
     def by_category(self, since: str | None = None) -> list[dict[str, Any]]:
         sql = """SELECT category_name, COUNT(*) AS n, AVG(budget) AS avg_budget
                  FROM projects {where} GROUP BY category_name ORDER BY n DESC"""
@@ -316,6 +354,7 @@ class DB:
         params = (since,) if since else ()
         return [dict(r) for r in self.conn.execute(sql.format(where=where), params)]
 
+    @synchronized
     def recent_descriptions(self, since: str | None = None, limit: int = 500) -> list[dict[str, Any]]:
         where = "WHERE first_seen_at >= ?" if since else ""
         params: list[Any] = [since] if since else []
@@ -327,5 +366,6 @@ class DB:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    @synchronized
     def set_last_scan(self, when: str | None = None) -> None:
         self._set_meta("last_scan_at", when or _now())

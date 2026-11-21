@@ -1,0 +1,24 @@
+# Шаблон systemd --user юнита.
+# Рабочий файл генерирует `kwork-agent service install` уже с абсолютными путями.
+# Установка:
+#   cp deploy/kwork-agent.service.example ~/.config/systemd/user/kwork-agent.service
+#   sed -i "s|%h/kwork-agent|$HOME/kwork-agent|g" ~/.config/systemd/user/kwork-agent.service
+#   systemctl --user daemon-reload && systemctl --user enable --now kwork-agent
+
+[Unit]
+Description=kwork-agent — поиск заказов Kwork и уведомления
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/kwork-agent
+ExecStart=/usr/bin/python3 -m kwork_agent serve --dashboard
+EnvironmentFile=-%h/kwork-agent/.env
+Restart=always
+RestartSec=10
+StandardOutput=append:%h/kwork-agent/data/agent.log
+StandardError=append:%h/kwork-agent/data/agent.log
+
+[Install]
+WantedBy=default.target

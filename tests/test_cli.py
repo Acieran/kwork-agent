@@ -18,8 +18,9 @@ class ParserTests(unittest.TestCase):
         commands = set(actions[0].choices)
         self.assertEqual(
             commands,
-            {"scan", "list", "draft", "report", "cards", "serve",
-             "stats", "rescore", "notify-test", "init"},
+            {"scan", "list", "draft", "report", "cards", "serve", "status",
+             "doctor", "pause", "resume", "logs", "service", "stats",
+             "rescore", "notify-test", "init"},
         )
 
     def test_scan_defaults(self) -> None:
