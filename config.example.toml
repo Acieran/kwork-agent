@@ -67,8 +67,17 @@ enabled = false
 url_env = "KWORK_WEBHOOK_URL"
 
 [llm]
-# Любой OpenAI-совместимый API. Без ключа работает offline-шаблон.
-enabled = true
+# Пока это тестовый режим — генерация через ИИ ВЫКЛЮЧЕНА.
+# Черновики откликов и карточки услуг собираются офлайн-шаблоном
+# (в базе они помечаются моделью "offline-template"), запросов к API нет.
+#
+# Включение (когда понадобится):
+#   1) поставить enabled = true;
+#   2) положить ключ в .env: DEEPSEEK_API_KEY=sk-...;
+#   3) перезапустить агент.
+# Подойдёт любой OpenAI-совместимый API: меняются base_url и model.
+# Токены: на отклик ~1200–1500 входных и до 700 выходных (max_tokens).
+enabled = false
 base_url = "https://api.deepseek.com/v1"
 model = "deepseek-chat"
 api_key_env = "DEEPSEEK_API_KEY"

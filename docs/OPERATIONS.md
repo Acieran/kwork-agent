@@ -152,6 +152,7 @@ kwork-agent status >/dev/null || echo "kwork-agent не в порядке" | mai
 | порт 8099 занят | поменять `web.port` в `config.toml` или освободить порт |
 | `service start` → «процесс завершился при старте» | в ответе уже хвост лога; чаще всего битый `config.toml` или `profile.toml` |
 | `doctor` → `канал bark: нет ключа` | `BARK_DEVICE_KEY` в `.env` рядом с `config.toml` |
-| `doctor` → `llm: ключа нет` | не ошибка: черновики будут шаблонными |
+| `doctor` → `llm: выключена` | норма для тестового режима: черновики шаблонные, запросов к API нет |
+| `doctor` → `llm: включена, но нет ключа` | включил `llm.enabled = true`, но не задал `DEEPSEEK_API_KEY` |
 | `systemctl --user` → `Failed to connect to bus` | среда без user-сессии, используй PID-супервизор |
 | пуши не приходят, а `status` ок | проверить `notify.channels`, порог `notify_threshold` и `pause` |

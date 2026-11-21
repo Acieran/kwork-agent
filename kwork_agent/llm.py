@@ -21,7 +21,7 @@ class LLMError(RuntimeError):
 class LLMClient:
     def __init__(self, config: Config) -> None:
         self.config = config
-        self.enabled = bool(config.get("llm.enabled", True))
+        self.enabled = bool(config.get("llm.enabled", False))
         self.base_url = str(config.get("llm.base_url", "https://api.deepseek.com/v1")).rstrip("/")
         self.model = str(config.get("llm.model", "deepseek-chat"))
         self.max_tokens = int(config.get("llm.max_tokens", 700))

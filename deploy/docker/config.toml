@@ -74,8 +74,8 @@ enabled = false
 url_env = "KWORK_WEBHOOK_URL"
 
 [llm]
-# Любой OpenAI-совместимый API. Без ключа работает offline-шаблон.
-enabled = true
+# Тестовый режим: ИИ выключен, черновики — офлайн-шаблон.
+enabled = false
 base_url = "https://api.deepseek.com/v1"
 model = "deepseek-chat"
 api_key_env = "DEEPSEEK_API_KEY"

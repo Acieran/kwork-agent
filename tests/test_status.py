@@ -144,7 +144,7 @@ class DoctorTests(unittest.TestCase):
         levels = {name: level for level, name, _ in checks}
         self.assertEqual(levels["канал bark"], "error")
         self.assertEqual(levels["демон"], "error")
-        self.assertEqual(levels["llm"], "warn")
+        self.assertEqual(levels["llm"], "ok")  # по умолчанию ИИ выключен
         self.assertFalse(doctor_ok(checks))
 
     def test_doctor_ok_when_everything_present(self) -> None:

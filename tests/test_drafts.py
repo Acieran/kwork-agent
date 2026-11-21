@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from kwork_agent.config import Config
@@ -75,7 +76,7 @@ class OfflineDraftTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             config_path = Path(tmp) / "config.toml"
             config_path.write_text(
-                '[llm]\nbase_url = "http://127.0.0.1:9/v1"\ntimeout_seconds = 2\n',
+                '[llm]\nenabled = true\nbase_url = "http://127.0.0.1:9/v1"\ntimeout_seconds = 2\n',
                 encoding="utf-8",
             )
             os.environ["KWORK_TEST_KEY"] = "test-key"
@@ -90,11 +91,33 @@ class OfflineDraftTests(unittest.TestCase):
             finally:
                 os.environ.pop("KWORK_TEST_KEY", None)
 
+    def test_disabled_llm_makes_no_request_even_with_key(self) -> None:
+        """Главный инвариант тестового режима: выключено значит ни одного вызова."""
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.toml"
+            config_path.write_text(
+                '[llm]\nenabled = false\nbase_url = "http://127.0.0.1:9/v1"\n',
+                encoding="utf-8",
+            )
+            os.environ["KWORK_DISABLED_KEY"] = "test-key"
+            try:
+                config = Config.load(config_path)
+                config.raw["llm"]["api_key_env"] = "KWORK_DISABLED_KEY"
+                llm = LLMClient(config)
+                self.assertFalse(llm.available)
+                with mock.patch.object(LLMClient, "chat") as patched:
+                    text, model = make_reply(devops_project(), PROFILE, llm=llm)
+                    patched.assert_not_called()
+                self.assertEqual(model, "offline-template")
+                self.assertTrue(text)
+            finally:
+                os.environ.pop("KWORK_DISABLED_KEY", None)
+
     def test_llm_error_raised_without_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             config_path = Path(tmp) / "config.toml"
             config_path.write_text(
-                '[llm]\nbase_url = "http://127.0.0.1:9/v1"\ntimeout_seconds = 2\n',
+                '[llm]\nenabled = true\nbase_url = "http://127.0.0.1:9/v1"\ntimeout_seconds = 2\n',
                 encoding="utf-8",
             )
             os.environ["KWORK_TEST_KEY2"] = "test-key"

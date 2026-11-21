@@ -62,7 +62,8 @@ DEFAULTS: dict[str, Any] = {
         "webhook": {"enabled": False, "url_env": "KWORK_WEBHOOK_URL"},
     },
     "llm": {
-        "enabled": True,
+        # По умолчанию выключено: пока это тестовый режим, запросы в API не нужны.
+        "enabled": False,
         "base_url": "https://api.deepseek.com/v1",
         "model": "deepseek-chat",
         "api_key_env": "DEEPSEEK_API_KEY",

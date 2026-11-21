@@ -141,7 +141,7 @@ def cmd_cards(args: argparse.Namespace, config: Config) -> int:
     )
     print(f"Черновики карточек: {path}")
     if not pipeline.llm.available:
-        print("(LLM недоступна — карточки собраны шаблоном; задай DEEPSEEK_API_KEY в окружении)")
+        print("(LLM выключена — карточки собраны шаблоном; включение: llm.enabled=true + DEEPSEEK_API_KEY)")
     return 0
 
 

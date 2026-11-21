@@ -348,10 +348,12 @@ def doctor(config: Config, db: DB) -> list[tuple[str, str, str]]:
             add("error", f"канал {channel['name']}", "включён, но нет ключа в окружении")
 
     # LLM
-    if config.secret("llm.api_key_env"):
-        add("ok", "llm", f"ключ есть, модель {config.get('llm.model')}")
+    if not bool(config.get("llm.enabled", False)):
+        add("ok", "llm", "выключена (llm.enabled=false) — черновики шаблонные, запросов к API нет")
+    elif config.secret("llm.api_key_env"):
+        add("ok", "llm", f"включена, модель {config.get('llm.model')}")
     else:
-        add("warn", "llm", "ключа нет — черновики будут шаблонными (offline-template)")
+        add("warn", "llm", "включена, но нет ключа — будут шаблонные черновики (offline-template)")
 
     # демон
     snap = snapshot(config, db)
