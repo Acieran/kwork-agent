@@ -74,7 +74,7 @@ def serve(
             heartbeat(db, pid=os.getpid(), started_at=started_at, cycle=cycle)
             log.info("цикл %s: скан", cycle)
             try:
-                result = pipeline.scan()
+                result = pipeline.scan(should_stop=lambda: stop.flag)
                 log.info("скан: %s", result.summary())
                 for error in result.errors:
                     log.warning("ошибка скана: %s", error)

@@ -1,0 +1,21 @@
+# Всё, что не нужно внутри образа: состояние, секреты, история, тесты.
+.git
+.gitignore
+.github
+data
+reports
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+tests
+__pycache__
+**/__pycache__
+*.py[cod]
+.pytest_cache
+.venv
+venv
+.recon
+docs
+deploy

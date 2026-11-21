@@ -198,6 +198,63 @@ def snapshot(config: Config, db: DB, *, recent: int = 10) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+def liveness(config: Config, db: DB) -> tuple[bool, dict[str, Any]]:
+    """Жив ли планировщик: контейнер не должен рестартовать из-за паузы или скан-задержки.
+
+    Ориентир — свежесть heartbeat, а не существование PID: в контейнере PID-файлы
+    не используются вовсе.
+    """
+    interval = int(config.get("scheduler.interval_seconds", 600))
+    limit = max(interval * 2, 300)
+    age = _age_seconds(db.get_meta(HEARTBEAT_KEY))
+    ok = age is not None and age <= limit
+    return ok, {
+        "status": "ok" if ok else "stale",
+        "heartbeat_age_seconds": age,
+        "limit_seconds": limit,
+        "cycle": int(db.get_meta(CYCLE_KEY) or 0),
+    }
+
+
+def readiness(config: Config, db: DB) -> tuple[bool, dict[str, Any]]:
+    """Готов ли агент приносить пользу: база открывается и скан не протух."""
+    interval = int(config.get("scheduler.interval_seconds", 600))
+    limit = max(interval * 3, 900)
+
+    database_ok = True
+    database_error = None
+    try:
+        db.stats()
+    except Exception as exc:  # noqa: BLE001 - readiness не должен падать
+        database_ok = False
+        database_error = f"{type(exc).__name__}: {exc}"
+
+    if not database_ok:
+        # Дальше базу не трогаем: если она недоступна, любой запрос упадёт так же.
+        return False, {
+            "status": "not_ready",
+            "database": False,
+            "database_error": database_error,
+            "last_scan_age_seconds": None,
+        }
+
+    scan_age = _age_seconds(db.get_meta("last_scan_at"))
+    scan_ok = scan_age is not None and scan_age <= limit
+    ok = database_ok and scan_ok
+
+    detail: dict[str, Any] = {
+        "status": "ok" if ok else "not_ready",
+        "database": database_ok,
+        "last_scan_age_seconds": scan_age,
+        "limit_seconds": limit,
+        "last_error": db.get_meta(ERROR_KEY) or None,
+    }
+    if database_error:
+        detail["database_error"] = database_error
+    return ok, detail
+
+
+# ---------------------------------------------------------------------------
 def render_text(snap: dict[str, Any]) -> str:
     """Человекочитаемый статус для терминала."""
     badges = {

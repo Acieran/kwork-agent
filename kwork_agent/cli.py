@@ -10,13 +10,14 @@ from pathlib import Path
 
 from . import __version__
 from .config import Config
+from .backup import BackupError, check_backup, create_backup, restore_backup
 from .db import DB
 from .notify import Notice, Notifier
 from .pipeline import Pipeline
 from .report import build_cards, build_report
 from .scheduler import serve, setup_logging
 from .scoring import Profile
-from .service import ServiceManager
+from .service import CONTAINER_HINT, ServiceManager, in_container
 from .status import doctor, doctor_ok, render_text, snapshot
 
 
@@ -238,6 +239,60 @@ def cmd_init(args: argparse.Namespace, config: Config) -> int:
 
 
 # ---------------------------------------------------------------------------
+def cmd_backup(args: argparse.Namespace, config: Config) -> int:
+    if args.check:
+        ok, details = check_backup(args.check)
+        if ok:
+            counts = details.get("counts") or {}
+            size_mb = details.get("size_bytes", 0) / 1048576
+            print(
+                f"✅ бэкап целый: {details['archive']} ({size_mb:.2f} МБ)\n"
+                f"   заказов {counts.get('projects')}, черновиков {counts.get('drafts')}, "
+                f"integrity {details.get('integrity')}"
+            )
+            return 0
+        print(f"❌ бэкап битый: {details.get('error') or details.get('problems')}", file=sys.stderr)
+        return 1
+
+    out_dir = Path(args.out) if args.out else config.data_dir / "backups"
+    extras = [Path(item) for item in (args.include or [])]
+    try:
+        path = create_backup(
+            config.db_path,
+            out_dir,
+            config_path=config.path,
+            profile_path=config.profile_path,
+            extra_files=extras,
+        )
+    except BackupError as exc:
+        print(f"! {exc}", file=sys.stderr)
+        return 1
+    size_mb = path.stat().st_size / 1048576
+    print(f"Бэкап: {path} ({size_mb:.2f} МБ)")
+    return 0
+
+
+def cmd_restore(args: argparse.Namespace, config: Config) -> int:
+    manager = ServiceManager(config)
+    if manager.is_running() and not args.force:
+        print(
+            "! Демон запущен — сначала останови его: `kwork-agent service stop` "
+            "(или повтори с --force, если точно знаешь, что делаешь)",
+            file=sys.stderr,
+        )
+        return 2
+    target = Path(args.to) if args.to else config.db_path
+    try:
+        details = restore_backup(args.archive, target, overwrite=True)
+    except BackupError as exc:
+        print(f"! {exc}", file=sys.stderr)
+        return 1
+    counts = details.get("counts") or {}
+    print(f"Восстановлено в {target}: заказов {counts.get('projects')}, "
+          f"integrity {details.get('integrity')}")
+    return 0
+
+
 def cmd_status(args: argparse.Namespace, config: Config) -> int:
     db = DB(config.db_path)
     try:
@@ -298,6 +353,10 @@ def cmd_logs(args: argparse.Namespace, config: Config) -> int:
 def cmd_service(args: argparse.Namespace, config: Config) -> int:
     manager = ServiceManager(config)
     action = args.action
+
+    if action in {"start", "stop", "restart", "install", "uninstall"} and in_container():
+        print(CONTAINER_HINT, file=sys.stderr)
+        return 2
 
     if action == "start":
         ok, message = manager.start()
@@ -425,6 +484,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_notify = sub.add_parser("notify-test", help="проверить каналы уведомлений")
     p_notify.set_defaults(func=cmd_notify_test)
+
+    p_backup = sub.add_parser("backup", help="снять бэкап базы или проверить архив")
+    p_backup.add_argument("--out", default=None, help="каталог для архива")
+    p_backup.add_argument("--check", default=None, metavar="FILE", help="проверить архив")
+    p_backup.add_argument("--include", action="append", default=[],
+                          help="дополнительный файл в архив (можно повторять)")
+    p_backup.set_defaults(func=cmd_backup)
+
+    p_restore = sub.add_parser("restore", help="восстановить базу из архива")
+    p_restore.add_argument("--from", dest="archive", required=True, metavar="FILE")
+    p_restore.add_argument("--to", default=None, help="куда положить kwork.db")
+    p_restore.add_argument("--force", action="store_true", help="не проверять запущенный демон")
+    p_restore.set_defaults(func=cmd_restore)
 
     p_init = sub.add_parser("init", help="создать config.toml и profile.toml из примеров")
     p_init.set_defaults(func=cmd_init)

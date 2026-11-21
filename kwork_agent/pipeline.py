@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Callable
 
 from .config import Config
 from .db import DB
@@ -68,12 +68,21 @@ class Pipeline:
         return float(self.config.get("scoring.autodraft_threshold", 75))
 
     # ------------------------------------------------------------------
-    def scan(self, *, max_pages: int | None = None, score: bool = True) -> ScanResult:
+    def scan(
+        self,
+        *,
+        max_pages: int | None = None,
+        score: bool = True,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> ScanResult:
         """Один проход по площадке.
 
         Инкрементальность: выдача отсортирована по свежести, поэтому если
         несколько страниц подряд не дали новых заказов — дальше не листаем.
         В установившемся режиме это 1–3 запроса на цикл вместо 28.
+
+        `should_stop` проверяется между страницами и проектами: по SIGTERM
+        контейнер останавливается за секунды, а не ждёт окончания скана.
         """
         result = ScanResult()
         if max_pages is not None:
@@ -81,13 +90,31 @@ class Pipeline:
         stop_after = int(self.config.get("source.kwork.stop_after_known_pages", 2) or 0)
         known_streak = 0
         current_category: Any = object()
+        aborted = False
+
+        def stopping() -> bool:
+            return bool(should_stop and should_stop())
+
+        pages = self.source.iter_pages()
         try:
-            for page in self.source.iter_pages():
+            while True:
+                # Проверка ДО next(): иначе первая страница скачается даже
+                # при уже полученном SIGTERM.
+                if stopping():
+                    aborted = True
+                    break
+                try:
+                    page = next(pages)
+                except StopIteration:
+                    break
                 if page.category != current_category:
                     current_category = page.category
                     known_streak = 0
                 page_new = 0
                 for project in page.projects:
+                    if stopping():
+                        aborted = True
+                        break
                     project_id, is_new = self.db.upsert_project(project)
                     result.fetched += 1
                     result.per_category[project.category_name or project.category_id] += 1
@@ -100,6 +127,8 @@ class Pipeline:
                     else:
                         result.updated += 1
 
+                if aborted:
+                    break
                 if stop_after:
                     known_streak = 0 if page_new else known_streak + 1
                     if known_streak >= stop_after:
@@ -114,6 +143,11 @@ class Pipeline:
         except FetchError as exc:
             result.errors.append(f"сеть: {exc}")
             self.db.log_event("scan_failed", payload={"error": str(exc)})
+        finally:
+            pages.close()
+
+        if aborted:
+            self.db.log_event("scan_aborted", payload={"fetched": result.fetched})
 
         self.db.set_last_scan(utc_now_iso())
         self.db.log_event(
@@ -122,6 +156,7 @@ class Pipeline:
                 "fetched": result.fetched,
                 "new": result.new,
                 "errors": result.errors,
+                "aborted": aborted,
             },
         )
         return result

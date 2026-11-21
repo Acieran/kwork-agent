@@ -25,6 +25,19 @@ from .status import pid_alive, process_matches, snapshot
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
+CONTAINER_HINT = (
+    "внутри контейнера процессом управляет Docker: нужен restart policy и "
+    "`docker compose logs`, а PID-супервизор только помешает. "
+    "Команды `service start|stop|restart|install` здесь не применяются."
+)
+
+
+def in_container() -> bool:
+    """Определяет контейнер. Env-переменная нужна для тестов и для exotic runtime."""
+    if os.environ.get("KWORK_FORCE_CONTAINER") == "1":
+        return True
+    return Path("/.dockerenv").exists()
+
 
 class ServiceError(RuntimeError):
     pass
@@ -88,6 +101,8 @@ class ServiceManager:
 
     # --- запуск/остановка ----------------------------------------------
     def start(self, *, wait: float = 15.0) -> tuple[bool, str]:
+        if in_container():
+            return False, CONTAINER_HINT
         pid = self.pid()
         if pid:
             return False, f"уже запущен (pid {pid})"
@@ -216,6 +231,8 @@ WantedBy=default.target
 """
 
     def install_systemd(self, *, start: bool = False) -> tuple[bool, str]:
+        if in_container():
+            return False, CONTAINER_HINT
         unit_path = self.systemd_unit_path()
         unit_path.parent.mkdir(parents=True, exist_ok=True)
         unit_path.write_text(self.unit_text(), encoding="utf-8")

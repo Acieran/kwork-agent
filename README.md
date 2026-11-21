@@ -55,6 +55,9 @@ python3 -m kwork_agent serve --once
 | `service start\|stop\|restart\|status\|logs` | управление фоновым процессом |
 | `service install --start` | поставить systemd-юнит в `~/.config/systemd/user` |
 | `logs -n 100` | хвост лога демона |
+| `backup --out DIR` | снапшот базы в `.tar.gz` (VACUUM INTO, без остановки) |
+| `backup --check FILE` | проверка архива: integrity + счётчики |
+| `restore --from FILE` | восстановление базы из архива |
 | `rescore` | пересчитать скоры после правки `profile.toml` |
 | `stats` | статистика базы |
 | `notify-test` | проверить каналы уведомлений |
@@ -103,6 +106,29 @@ kwork-agent pause --minutes 120 --reason "уезжаю"
 
 Подробности — [docs/OPERATIONS.md](docs/OPERATIONS.md): оба способа запуска,
 переезд с cron, API дашборда, правила здоровья и таблица «что делать, если».
+
+## Docker и сервер
+
+Образ без зависимостей (`python:3.12-slim`, non-root, UID 10001), healthcheck
+через `/api/health`, конфиг для контейнера — `deploy/docker/config.toml`
+(`web.host = 0.0.0.0`, свои Bark-эндпоинт и каналы).
+
+```bash
+docker build -t kwork-agent:local .
+docker run -d --name kwork-agent -p 127.0.0.1:8099:8099 \
+  -v kwork-data:/app/data \
+  -v "$PWD/deploy/docker/config.toml:/app/config.toml:ro" \
+  -v "$PWD/profile.toml:/app/profile.toml:ro" \
+  -e BARK_DEVICE_KEY=... -e TZ=Europe/Moscow kwork-agent:local
+```
+
+Два контракта для инфраструктуры: **`/api/health`** (жив ли планировщик, 200/503)
+и **`/api/ready`** (есть ли свежие данные, 200/503). Оба доступны без токена —
+их дёргают Docker и Uptime Kuma.
+
+Внутри контейнера `service start` намеренно возвращает код 2: процессом управляет
+Docker, а не PID-файлы. Подробности — [docs/DEPLOY.md](docs/DEPLOY.md),
+восстановление с нуля — [docs/DR.md](docs/DR.md).
 
 ## Настройка под себя
 

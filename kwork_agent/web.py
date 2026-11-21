@@ -20,7 +20,14 @@ from urllib.parse import parse_qs, urlparse
 
 from .config import Config
 from .pipeline import Pipeline
-from .status import doctor, doctor_ok, render_text, snapshot
+from .status import (
+    doctor,
+    doctor_ok,
+    liveness,
+    readiness,
+    render_text,
+    snapshot,
+)
 
 
 class ControlState:
@@ -146,10 +153,28 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         query = parse_qs(parsed.query)
+        route = parsed.path.rstrip("/") or "/"
+
+        # Health-эндпоинты без токена: их дёргают Docker healthcheck и Uptime Kuma
+        # из внутренней сети, а данные там минимальные (возраст heartbeat/скана).
+        if route in ("/api/health", "/api/ready"):
+            try:
+                config, db = self.dashboard.config, self.dashboard.pipeline.db
+                if route == "/api/health":
+                    ok, payload = liveness(config, db)
+                else:
+                    ok, payload = readiness(config, db)
+                self._json(payload, HTTPStatus.OK if ok else HTTPStatus.SERVICE_UNAVAILABLE)
+            except Exception as exc:  # noqa: BLE001
+                self._json(
+                    {"status": "error", "error": f"{type(exc).__name__}: {exc}"},
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                )
+            return
+
         if not self._authorized(query):
             self._json({"error": "требуется токен"}, HTTPStatus.UNAUTHORIZED)
             return
-        route = parsed.path.rstrip("/") or "/"
         try:
             if route in ("/", "/index.html"):
                 self._text(PAGE, ctype="text/html; charset=utf-8")
