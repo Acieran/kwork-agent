@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # Образ без pip-зависимостей: приложению нужен только Python 3.11+ и stdlib.
 FROM python:3.12-slim
 
