@@ -287,6 +287,7 @@ python3 -m unittest discover -s tests -v
 | [DEPLOY.md](docs/DEPLOY.md) | запуск в контейнере, healthcheck, обновление |
 | [DR.md](docs/DR.md) | восстановление с нуля за пять команд |
 | [RECON.md](docs/RECON.md) | разведка площадки и среды: факты, а не предположения |
+| [SKILLS.md](docs/SKILLS.md) | шкала самооценки 0–6, веса навыков и калибровка скоринга |
 
 ## Известные проблемы и бэклог
 

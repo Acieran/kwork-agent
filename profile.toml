@@ -1,66 +1,108 @@
 # Профиль исполнителя для скоринга заказов.
-# Чем выше weight — тем важнее навык. aliases — синонимы/сленг/опечатки.
+# Веса выведены из самооценки 0–6 (см. docs/SKILLS.md в репозитории):
+#   0 — не знаю, 1 — слышал, 2 — теория, 3 — пробовал, 4 — уверенно,
+#   5 — могу объяснить, 6 — «с закрытыми глазами».
+# Шкала в веса: 1→2, 2→4, 3→6, 3.5→7, 4→8, 5→10, 6→12.
 #
-# Настройка под себя: уберите лишнее, добавьте своё. Это главный файл
-# «настройки под меня», остальное — механика.
+# Принцип: вес = насколько заказ с этим словом мне подходит, а не самооценка.
+# Сильные темы (k8s, GitOps, Python, автоматизация, LLM) весят больше, чем
+# «читал теорию» (RAG, облака, безопасность).
 
 [profile]
-name = "DevOps / SRE инженер (банковский финтех)"
+name = "DevOps / SRE / автоматизация (банковский финтех)"
 summary = """
-Инфраструктурный инженер: Linux, Kubernetes, IaC, CI/CD, мониторинг и
-отказоустойчивость в банковской среде. Работаю с миграциями, автоматизацией
-рутины, разбором инцидентов, настройкой пайплайнов и observability.
+Инфраструктурный инженер: Kubernetes и GitOps, IaC, CI/CD, Linux и сети,
+мониторинг и разбор инцидентов. Сильная сторона — Python-автоматизация:
+скрипты, парсеры, интеграции, внутренние сервисы. В банковской среде —
+миграции, отказоустойчивость, observability. Сейчас добавляю LLM-агентов:
+API, tool calling, RAG. Быстро осваиваю новый стек, если он не требует
+глубокой теории (1С — не беру).
 """
 price_min = 5000
 
 # ---------------------------------------------------------------------------
-# Навыки: weight — вклад в релевантность (сумма весов ≈ 100 при полном совпадении)
+# Навыки
 # ---------------------------------------------------------------------------
 
 [[skill]]
 name = "kubernetes"
-weight = 12
-aliases = ["k8s", "кубер", "кубернетес", "kubernetes", "kube", "кластер k8s"]
+weight = 10
+aliases = ["k8s", "кубер", "кубернетес", "kubernetes", "kube", "кластер k8s", "eks", "gke"]
 
 [[skill]]
-name = "terraform"
+name = "argocd"
 weight = 10
-aliases = ["terraform", "терраформ", "iac", "инфраструктура как код"]
+aliases = ["argocd", "argo cd", "argo-cd", "gitops", "арго"]
 
 [[skill]]
-name = "ansible"
+name = "python"
 weight = 10
-aliases = ["ansible", "ансибл", "плейбук", "playbook"]
+aliases = ["python", "питон", "pytest", "asyncio"]
 
 [[skill]]
-name = "ci/cd"
+name = "git"
 weight = 10
-aliases = ["ci/cd", "cicd", "gitlab ci", "gitlab-ci", "jenkins", "дженкинс", "пайплайн", "pipeline", "деплой", "deploy"]
+aliases = ["git", "гит", "gitflow", "merge request", "ревью кода"]
+
+[[skill]]
+name = "llm"
+weight = 10
+aliases = ["llm", "gpt", "chatgpt", "deepseek", "openai", "промпт", "prompt", "искусственн", "нейросет"]
 
 [[skill]]
 name = "docker"
 weight = 8
-aliases = ["docker", "докер", "контейнер", "container", "docker-compose", "containerd"]
+aliases = ["docker", "докер", "контейнер", "container", "docker-compose", "compose"]
+
+[[skill]]
+name = "networking"
+weight = 8
+aliases = ["dns", "tls", "ssl", "tcp", "udp", "tcpdump", "dig", "wireshark", "сетев", "маршрутиз", "vlan", "bgp", "nat", "firewall", "iptables", "nftables"]
+
+[[skill]]
+name = "fastapi"
+weight = 8
+aliases = ["fastapi", "backend", "бэкенд", "rest api", "api сервис", "flask", "django"]
+
+[[skill]]
+name = "automation"
+weight = 8
+aliases = ["автоматизац", "автоматизир", "скрипт", "парсер", "бот", "интеграц", "cron", "systemd"]
+
+[[skill]]
+name = "docs"
+weight = 7
+aliases = ["документац", "инструкц", "регламент", "runbook", "wiki"]
+
+[[skill]]
+name = "terraform"
+weight = 6
+aliases = ["terraform", "терраформ", "iac", "инфраструктура как код"]
+
+[[skill]]
+name = "ansible"
+weight = 6
+aliases = ["ansible", "ансибл", "плейбук", "playbook"]
+
+[[skill]]
+name = "ci/cd"
+weight = 6
+aliases = ["ci/cd", "cicd", "gitlab ci", "gitlab-ci", "jenkins", "пайплайн", "pipeline", "деплой", "deploy", "github actions"]
 
 [[skill]]
 name = "linux"
-weight = 8
-aliases = ["linux", "линукс", "ubuntu", "debian", "centos", "rhel", "red hat", "bash", "shell"]
+weight = 6
+aliases = ["linux", "линукс", "ubuntu", "debian", "centos", "rhel", "red hat", "systemd"]
 
 [[skill]]
 name = "monitoring"
-weight = 8
-aliases = ["prometheus", "прометеус", "grafana", "графана", "zabbix", "заббикс", "мониторинг", "observability", "наблюдаемость"]
+weight = 6
+aliases = ["prometheus", "прометеус", "grafana", "графана", "alertmanager", "zabbix", "заббикс", "мониторинг", "observability", "наблюдаемость"]
 
 [[skill]]
 name = "logging"
 weight = 6
-aliases = ["elk", "elasticsearch", "kibana", "logstash", "loki", "логирование", "логи"]
-
-[[skill]]
-name = "gitlab"
-weight = 6
-aliases = ["gitlab", "гитлаб", "git", "гит", "версионирование"]
+aliases = ["elk", "elasticsearch", "kibana", "logstash", "loki", "логирован", "логи"]
 
 [[skill]]
 name = "kafka"
@@ -70,32 +112,12 @@ aliases = ["kafka", "кафка", "rabbitmq", "rabbit", "брокер сообщ
 [[skill]]
 name = "postgresql"
 weight = 6
-aliases = ["postgres", "postgresql", "постгрес", "pg", "база данных", "бд", "sql"]
-
-[[skill]]
-name = "python"
-weight = 6
-aliases = ["python", "питон", "питон", "скрипт", "автоматизация"]
-
-[[skill]]
-name = "nginx"
-weight = 5
-aliases = ["nginx", "нгинкс", "haproxy", "балансировщик", "reverse proxy"]
+aliases = ["postgres", "postgresql", "постгрес", "pg", "sql", "база данных", "бд"]
 
 [[skill]]
 name = "vault_secrets"
-weight = 5
-aliases = ["vault", "секреты", "secrets", "keycloak", "аутентификация", "sso"]
-
-[[skill]]
-name = "sre"
-weight = 5
-aliases = ["sre", "отказоустойчивость", "high load", "нагрузк", "авария", "инцидент", "дежурств", "sla", "slo"]
-
-[[skill]]
-name = "cloud"
 weight = 6
-aliases = ["yandex cloud", "яндекс облак", "aws", "azure", "vk cloud", "облак", "cloud", "s3", "виртуализац", "vmware", "proxmox"]
+aliases = ["vault", "секрет", "secrets", "keycloak", "sso", "аутентификац"]
 
 [[skill]]
 name = "banking"
@@ -104,16 +126,81 @@ aliases = ["банк", "финтех", "fintech", "платеж", "эквайр�
 
 [[skill]]
 name = "migration"
-weight = 5
+weight = 6
 aliases = ["миграц", "переезд", "перенос", "обновление кластера", "upgrade"]
 
 [[skill]]
+name = "helm"
+weight = 6
+aliases = ["helm", "хелм", "kustomize"]
+
+[[skill]]
+name = "redis_clickhouse"
+weight = 6
+aliases = ["redis", "редис", "clickhouse", "кликхаус"]
+
+[[skill]]
+name = "agents"
+weight = 6
+aliases = ["агент", "function calling", "tool calling", "mcp", "langchain", "autogen"]
+
+[[skill]]
+name = "local_llm"
+weight = 6
+aliases = ["ollama", "vllm", "локальн", "llama", "gguf"]
+
+[[skill]]
 name = "security"
-weight = 5
-aliases = ["безопасн", "security", "hardening", "аудит доступа", "уязвим"]
+weight = 4
+aliases = ["безопасн", "security", "hardening", "аудит доступа", "уязвим", "пентест"]
+
+[[skill]]
+name = "cloud"
+weight = 4
+aliases = ["yandex cloud", "яндекс облак", "aws", "azure", "vk cloud", "облак", "cloud", "s3"]
+
+[[skill]]
+name = "caddy"
+weight = 4
+aliases = ["caddy", "кадди"]
+
+[[skill]]
+name = "bash"
+weight = 4
+aliases = ["bash", "shell скрипт", "шелл"]
+
+[[skill]]
+name = "rag"
+weight = 4
+aliases = ["rag", "эмбеддинг", "векторн", "чанкинг", "retrieval", "поиск по документам", "база знаний"]
+
+[[skill]]
+name = "virtualization"
+weight = 4
+aliases = ["proxmox", "vmware", "esxi", "hyper-v", "виртуализац", "kvm"]
+
+[[skill]]
+name = "vpn"
+weight = 4
+aliases = ["vpn", "wireguard", "ipsec", "openvpn", "туннел"]
+
+[[skill]]
+name = "nginx"
+weight = 2
+aliases = ["nginx", "нгинкс", "haproxy", "балансировщик", "reverse proxy", "прокси"]
+
+[[skill]]
+name = "sre"
+weight = 2
+aliases = ["sre", "slo", "sla", "инцидент", "дежурств", "нагрузк", "авария", "отказоустойчив"]
+
+[[skill]]
+name = "go"
+weight = 2
+aliases = ["golang", "go"]
 
 # ---------------------------------------------------------------------------
-# Стоп-темы: сильно снижают скор (считаются по границам слов)
+# Стоп-темы
 # ---------------------------------------------------------------------------
 
 [[negative_term]]
@@ -147,10 +234,6 @@ penalty = 30
 [[negative_term]]
 term = "аватарк"
 penalty = 25
-
-[[negative_term]]
-term = "нейросет"
-penalty = 12
 
 [[negative_term]]
 term = "реферат"
