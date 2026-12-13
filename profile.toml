@@ -75,6 +75,11 @@ weight = 7
 aliases = ["документац", "инструкц", "регламент", "runbook", "wiki"]
 
 [[skill]]
+name = "sysadmin"
+weight = 8
+aliases = ["сервер", "vps", "хостинг", "настройка сервера", "администрирован", "devops", "девопс", "инфраструктур"]
+
+[[skill]]
 name = "terraform"
 weight = 6
 aliases = ["terraform", "терраформ", "iac", "инфраструктура как код"]
