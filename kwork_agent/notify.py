@@ -151,6 +151,106 @@ class Notifier:
             results[channel] = status
         return results
 
+    # --- служебные алерты (вне заказов) --------------------------------
+    def send_alert(
+        self,
+        title: str,
+        body: str,
+        *,
+        url: str = "",
+        group: str = "kwork-alerts",
+        channels: list[str] | None = None,
+    ) -> dict[str, str]:
+        """Уведомление о состоянии агента.
+
+        Не пишет в `notifications` (там внешний ключ на заказ) и не зависит от
+        порога скоринга — иначе алерт о поломке сам упирался бы в фильтр.
+        """
+        results: dict[str, str] = {}
+        for channel in channels or self.channels:
+            try:
+                ok, error = self._dispatch_alert(channel, title, body, url, group)
+            except Exception as exc:  # noqa: BLE001 - алерт не должен ронять цикл
+                ok, error = False, f"{type(exc).__name__}: {exc}"
+            results[channel] = "sent" if ok else f"error: {error}"
+            self.db.log_event(
+                "alert_notify",
+                payload={"channel": channel, "ok": ok, "title": _clean(title, 60)},
+            )
+        return results
+
+    def _dispatch_alert(
+        self, channel: str, title: str, body: str, url: str, group: str
+    ) -> tuple[bool, str | None]:
+        if channel == "bark":
+            return self._bark_alert(title, body, url, group)
+        if channel == "file":
+            return self._file_alert(title, body)
+        if channel == "desktop":
+            return self._desktop_alert(title, body)
+        if channel == "webhook":
+            return self._webhook_alert(title, body, url)
+        return False, f"канал {channel} не поддерживает алерты"
+
+    def _bark_alert(
+        self, title: str, body: str, url: str, group: str
+    ) -> tuple[bool, str | None]:
+        if not self.config.get("notify.bark.enabled", False):
+            return False, "канал выключен"
+        device_key = self.config.secret("notify.bark.device_key_env")
+        if not device_key:
+            return False, "не задан BARK_DEVICE_KEY"
+        endpoint = str(self.config.get("notify.bark.endpoint", "https://api.day.app/push"))
+        payload: dict[str, Any] = {
+            "device_key": device_key,
+            "title": _clean(title, 60),
+            "body": _clean(body, 220),
+            "group": group,
+            "level": "active",
+            "ttl": 0,
+        }
+        if url:
+            payload["url"] = url
+        return self._post_json_checked(endpoint, payload, timeout=15)
+
+    def _file_alert(self, title: str, body: str) -> tuple[bool, str | None]:
+        if not self.config.get("notify.file.enabled", True):
+            return False, "канал выключен"
+        path = Path(str(self.config.get("notify.file.path", "data/inbox.md")))
+        if not path.is_absolute():
+            path = self.config.root / path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(f"### ⚠️ {title}\n`{stamp}` · служебный алерт\n\n{body}\n\n---\n")
+        return True, None
+
+    def _desktop_alert(self, title: str, body: str) -> tuple[bool, str | None]:
+        if not self.config.get("notify.desktop.enabled", True):
+            return False, "канал выключен"
+        binary = shutil.which("notify-send")
+        if not binary:
+            return False, "notify-send не найден"
+        try:
+            proc = subprocess.run(
+                [binary, "-a", "kwork-agent", "-u", "critical", "-t", "0", title, body],
+                capture_output=True, text=True, timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return False, str(exc)
+        if proc.returncode != 0:
+            return False, (proc.stderr or "").strip()[:200] or f"код {proc.returncode}"
+        return True, None
+
+    def _webhook_alert(self, title: str, body: str, url: str) -> tuple[bool, str | None]:
+        if not self.config.get("notify.webhook.enabled", False):
+            return False, "канал выключен"
+        target = self.config.secret("notify.webhook.url_env")
+        if not target:
+            return False, "не задан KWORK_WEBHOOK_URL"
+        payload = {"type": "alert", "title": title, "text": body, "url": url}
+        return self._post_json(target, payload, timeout=15)
+
     def _dispatch(self, channel: str, notice: Notice) -> tuple[bool, str | None]:
         if channel == "desktop":
             return self._desktop(notice)

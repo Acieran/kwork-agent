@@ -20,7 +20,7 @@ class ParserTests(unittest.TestCase):
             commands,
             {"scan", "list", "draft", "report", "cards", "serve", "status",
              "doctor", "pause", "resume", "logs", "service", "stats",
-             "rescore", "notify-test", "backup", "restore", "init"},
+             "rescore", "notify-test", "backup", "restore", "init", "alerts"},
         )
 
     def test_scan_defaults(self) -> None:

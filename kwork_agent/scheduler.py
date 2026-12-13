@@ -92,6 +92,16 @@ def serve(
                     sent = pipeline.notify_pending()
                 log.info("уведомлений отправлено: %s", sent)
 
+                try:
+                    from .alerts import check_alerts
+
+                    if config.get("alerts.enabled", True):
+                        fired = check_alerts(config, db, pipeline.notifier)
+                        if fired:
+                            log.warning("алерты: %s", ", ".join(fired))
+                except Exception:  # noqa: BLE001 - алерты не должны ронять цикл
+                    log.exception("проверка алертов упала")
+
                 if autodraft and pipeline.llm.available and not pipeline.is_paused():
                     _autodraft(pipeline)
             except Exception as exc:  # noqa: BLE001 - демон не должен падать

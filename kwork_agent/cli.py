@@ -307,6 +307,25 @@ def cmd_status(args: argparse.Namespace, config: Config) -> int:
     return 0 if snap["health"] in ("ok", "paused") else 3
 
 
+def cmd_alerts(args: argparse.Namespace, config: Config) -> int:
+    from .alerts import check_alerts
+    from .notify import Notifier
+
+    db = DB(config.db_path)
+    try:
+        notifier = Notifier(config, db)
+        actions = check_alerts(
+            config, db, notifier, dry_run=args.dry_run, force=args.force
+        )
+    finally:
+        db.close()
+    if actions:
+        print("алерты:", ", ".join(actions))
+    else:
+        print("алерты: нечего отправлять" + (" (dry-run)" if args.dry_run else ""))
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace, config: Config) -> int:
     db = DB(config.db_path)
     try:
@@ -450,6 +469,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_status = sub.add_parser("status", help="состояние службы, базы и каналов")
     p_status.set_defaults(func=cmd_status)
+
+    p_alerts = sub.add_parser("alerts", help="проверить и отправить алерты о состоянии агента")
+    p_alerts.add_argument("--dry-run", action="store_true", help="только показать, что было бы отправлено")
+    p_alerts.add_argument("--force", action="store_true", help="отправить, даже если уже отправляли")
+    p_alerts.set_defaults(func=cmd_alerts)
 
     p_doctor = sub.add_parser("doctor", help="самодиагностика окружения")
     p_doctor.set_defaults(func=cmd_doctor)

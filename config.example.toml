@@ -31,6 +31,12 @@ saturation = 45                # суммарный вес навыков = «п
 core_weight = 8                # навык с таким весом считается профильным
 skill_scale = 70               # максимум баллов за навыки (остальное — бонусы)
 
+[alerts]
+enabled = true
+scan_stale_minutes = 45   # скан не идёт дольше — алерт
+no_new_orders_hours = 72  # столько часов без новых заказов — алерт
+cooldown_minutes = 360    # повтор того же алерта не чаще
+
 [notify]
 # Порядок важен. bark — пуш на iPhone/Android через api.day.app,
 # desktop — всплывашка на этой машине, file — append в data/inbox.md.
