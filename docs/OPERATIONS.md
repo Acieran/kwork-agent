@@ -156,3 +156,6 @@ kwork-agent status >/dev/null || echo "kwork-agent не в порядке" | mai
 | `doctor` → `llm: включена, но нет ключа` | включил `llm.enabled = true`, но не задал `DEEPSEEK_API_KEY` |
 | `systemctl --user` → `Failed to connect to bus` | среда без user-сессии, используй PID-супервизор |
 | пуши не приходят, а `status` ок | проверить `notify.channels`, порог `notify_threshold` и `pause` |
+| новых заказов нет несколько дней, а `status` бодрый | `last_scan_at` пишется даже при ошибке (KW-3), поэтому статус врёт. Запустить `./scripts/diagnose-scan.sh`: он покажет, идёт ли скан, что в `last_error`, есть ли пауза и сколько заказов реально появилось за 7 дней |
+| в выдаче только «Персональный помощник», «Соцсети», «Видео» | агент сканирует все категории. Для IT-фокуса задать `[source] categories = [11, 37, 38, 39, 40, 41, 80, 255]` — 11 «Разработка и IT», 255 «Сервера и хостинг» |
+| `last_error` содержит «лимит площадки» | Kwork вернул 403/429: уменьшить `scan.max_pages`, увеличить `scheduler.interval_seconds`, не сканировать все категории подряд |
