@@ -259,19 +259,25 @@ class DB:
         return [dict(r) for r in rows]
 
     @synchronized
-    def unnotified_above(self, threshold: float, limit: int = 50) -> list[dict[str, Any]]:
-        rows = self.conn.execute(
-            """SELECT p.*, s.score, s.matched, s.reasons
+    def unnotified_above(
+        self, threshold: float, limit: int = 50, max_age_hours: float | None = None
+    ) -> list[dict[str, Any]]:
+        sql = """SELECT p.*, s.score, s.matched, s.reasons
                FROM projects p
                JOIN scores s ON s.project_id = p.id
                WHERE s.score >= ?
                  AND NOT EXISTS (
                      SELECT 1 FROM notifications n WHERE n.project_id = p.id
-                 )
-               ORDER BY s.score DESC, p.published_at DESC
-               LIMIT ?""",
-            (threshold, limit),
-        ).fetchall()
+                 )"""
+        params: list[Any] = [threshold]
+        if max_age_hours and max_age_hours > 0:
+            # julianday: first_seen_at в ISO с 'T', datetime('now') — с пробелом,
+            # строковое сравнение здесь врёт (см. KW-6).
+            sql += " AND julianday(p.first_seen_at) >= julianday('now', ?)"
+            params.append(f"-{float(max_age_hours)} hours")
+        sql += " ORDER BY s.score DESC, p.published_at DESC LIMIT ?"
+        params.append(limit)
+        rows = self.conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
 
     @synchronized

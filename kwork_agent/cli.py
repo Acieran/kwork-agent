@@ -326,6 +326,48 @@ def cmd_alerts(args: argparse.Namespace, config: Config) -> int:
     return 0
 
 
+def cmd_eval_scoring(args: argparse.Namespace, config: Config) -> int:
+    """Показать распределение скоров текущего профиля, не меняя базу."""
+    from .pipeline import _row_to_project
+    from .scoring import score_project
+
+    pipeline = Pipeline(config)
+    try:
+        rows = pipeline.db.list_projects(limit=100_000)
+    finally:
+        pipeline.db.close()
+
+    cutoff = None
+    if args.days:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=args.days)
+    scored = []
+    for row in rows:
+        if cutoff is not None:
+            try:
+                seen = datetime.fromisoformat(str(row.get("first_seen_at")).replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if seen < cutoff:
+                continue
+        project = _row_to_project(row)
+        result = score_project(project, pipeline.profile, pipeline.settings)
+        scored.append((result.score, project, result))
+    scored.sort(key=lambda item: -item[0])
+
+    print(f"Профиль: {pipeline.profile.name}")
+    print(f"Заказов: {len(scored)}")
+    for bound in (60, 55, 50, 45, 40, 35):
+        print(f"  >= {bound}: {sum(1 for score, _, _ in scored if score >= bound)}")
+    print(f"\nTOP-{args.top}:")
+    for score, project, result in scored[: args.top]:
+        print(
+            f"  {score:5.1f} [{project.category_id}] "
+            f"{(project.budget or 0):>7.0f}₽ | {project.title[:60]} | "
+            f"{', '.join(result.matched)[:60]}"
+        )
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace, config: Config) -> int:
     db = DB(config.db_path)
     try:
@@ -474,6 +516,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_alerts.add_argument("--dry-run", action="store_true", help="только показать, что было бы отправлено")
     p_alerts.add_argument("--force", action="store_true", help="отправить, даже если уже отправляли")
     p_alerts.set_defaults(func=cmd_alerts)
+
+    p_eval = sub.add_parser(
+        "eval-scoring", help="распределение скоров текущего профиля по базе (без записи)"
+    )
+    p_eval.add_argument("--top", type=int, default=20)
+    p_eval.add_argument("--days", type=int, default=None, help="только заказы за N дней")
+    p_eval.set_defaults(func=cmd_eval_scoring)
 
     p_doctor = sub.add_parser("doctor", help="самодиагностика окружения")
     p_doctor.set_defaults(func=cmd_doctor)

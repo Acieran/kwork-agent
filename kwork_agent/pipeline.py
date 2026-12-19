@@ -181,7 +181,10 @@ class Pipeline:
     def notify_pending(self, *, threshold: float | None = None, limit: int = 25) -> int:
         """Разослать уведомления по новым заказам выше порога."""
         threshold = self.notify_threshold if threshold is None else threshold
-        rows = self.db.unnotified_above(threshold, limit=limit)
+        max_age = float(self.config.get("notify.max_age_hours", 0) or 0)
+        rows = self.db.unnotified_above(
+            threshold, limit=limit, max_age_hours=max_age or None
+        )
         sent = 0
         for row in rows:
             notice = notice_from_row(row)

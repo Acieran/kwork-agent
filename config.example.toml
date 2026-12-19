@@ -22,11 +22,11 @@ timeout_seconds = 25
 
 [scoring]
 profile_path = "profile.toml"
-notify_threshold = 55          # с какого скора присылать уведомление
+notify_threshold = 45          # с какого скора присылать уведомление
 autodraft_threshold = 75       # с какого скора готовить черновик автоматически
 preferred_categories = [11, 37, 38, 39, 40, 41]
 penalize_offer_overflow = 25   # штраф, если откликов уже больше N
-price_min = 5000
+price_min = 3000
 saturation = 45                # суммарный вес навыков = «полное покрытие»
 core_weight = 8                # навык с таким весом считается профильным
 skill_scale = 70               # максимум баллов за навыки (остальное — бонусы)
@@ -41,6 +41,8 @@ cooldown_minutes = 360    # повтор того же алерта не чащ�
 # Порядок важен. bark — пуш на iPhone/Android через api.day.app,
 # desktop — всплывашка на этой машине, file — append в data/inbox.md.
 channels = ["bark", "file"]
+# не уведомлять о заказах старше N часов (защита от лавины после rescore)
+max_age_hours = 72
 
 [notify.bark]
 enabled = true

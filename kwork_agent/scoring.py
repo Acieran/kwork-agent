@@ -34,11 +34,23 @@ class Skill:
             if not normalized or normalized in seen:
                 continue
             seen.add(normalized)
-            patterns.append(
-                re.compile(
-                    rf"(?<![{WORD_CHARS}]){re.escape(normalized)}(?![{WORD_CHARS}])"
+            if normalized.endswith("*"):
+                # «сервер*» ловит сервер, сервера, серверов, сервере и т.п.
+                stem = normalized[:-1]
+                if not stem:
+                    continue
+                patterns.append(
+                    re.compile(
+                        rf"(?<![{WORD_CHARS}]){re.escape(stem)}[0-9a-zа-я]{{0,5}}"
+                        rf"(?![{WORD_CHARS}])"
+                    )
                 )
-            )
+            else:
+                patterns.append(
+                    re.compile(
+                        rf"(?<![{WORD_CHARS}]){re.escape(normalized)}(?![{WORD_CHARS}])"
+                    )
+                )
         self._patterns = patterns
 
     def matches(self, text: str) -> bool:

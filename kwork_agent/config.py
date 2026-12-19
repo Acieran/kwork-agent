@@ -33,13 +33,17 @@ DEFAULTS: dict[str, Any] = {
     },
     "scoring": {
         "profile_path": "profile.toml",
-        "notify_threshold": 55,
+        "notify_threshold": 45,
         "autodraft_threshold": 75,
-        "preferred_categories": [11, 41, 37, 38, 39, 40],
+        "preferred_categories": [11, 37, 38, 39, 40, 41, 80, 113, 255],
         "penalize_offer_overflow": 25,
+        "saturation": 40,
+        "core_weight": 6,
+        "skill_scale": 70,
     },
     "notify": {
         "channels": ["desktop", "file"],
+        "max_age_hours": 72,
         "desktop": {"enabled": True, "urgency_threshold": 75},
         "file": {"enabled": True, "path": "data/inbox.md"},
         "bark": {

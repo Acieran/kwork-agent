@@ -85,6 +85,19 @@ class DBTests(unittest.TestCase):
         self.db.mark_notified(project_id, "file")
         self.assertEqual(len(self.db.unnotified_above(50)), 0)
 
+    def test_unnotified_above_skips_old_projects(self) -> None:
+        old_id, _ = self.db.upsert_project(project("old", "старый"))
+        new_id, _ = self.db.upsert_project(project("new", "новый"))
+        self.db.save_score(old_id, Score(project_id=old_id, score=90))
+        self.db.save_score(new_id, Score(project_id=new_id, score=90))
+        self.db.conn.execute(
+            "UPDATE projects SET first_seen_at = datetime('now', '-100 hours') WHERE id=?",
+            (old_id,),
+        )
+        self.db.conn.commit()
+        rows = self.db.unnotified_above(50, max_age_hours=72)
+        self.assertEqual([r["id"] for r in rows], [new_id])
+
     def test_drafts_are_appended(self) -> None:
         project_id, _ = self.db.upsert_project(project())
         first = self.db.save_draft(project_id, "первый", model="offline-template")

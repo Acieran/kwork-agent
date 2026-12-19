@@ -90,6 +90,68 @@ class ScoreTests(unittest.TestCase):
                 self.assertGreaterEqual(score.score, 0)
                 self.assertLessEqual(score.score, 100)
 
+    def test_beget_site_recovery_example_passes(self) -> None:
+        project = make(
+            title="Поднять сайт после сбоя на Бегет",
+            description=(
+                "Шаг 1. Подготовка нового сервера. Создайте новый VPS (в панели Beget "
+                "в разделе «Облако» → «Создать» либо на сторонней площадке). "
+                "Выберите тот же дистрибутив Linux (например, Ubuntu или Debian), "
+                "который использовался на прежнем сервере. Установите и настройте "
+                "базовый стек ПО: веб-сервер (Nginx / Apache), СУБД "
+                "(MySQL / MariaDB / PostgreSQL), язык программирования и "
+                "интерпретаторы (PHP, Node.js, Python и т. д.)."
+            ),
+            category_id="38",
+            category_name="Доработка и настройка сайта",
+            budget=3000.0,
+            offers_count=5,
+            deadline_days=7,
+        )
+        score = score_project(project, PROFILE, ScoringSettings(price_min=3000))
+        self.assertGreaterEqual(score.score, 70, msg=score.reasons)
+        for skill in ("sysadmin", "site_ops", "postgresql", "webstack", "nodejs"):
+            self.assertIn(skill, score.matched, msg=score.reasons)
+        self.assertNotIn("ниже моего минимума", " ".join(score.reasons))
+
+    def test_russian_word_forms_match(self) -> None:
+        project = make(
+            title="Нужно настроить сервера",
+            description="Перенос сайта, бэкапы, MySQL, Apache, PHP, Node.js, базы данных",
+            category_id="38",
+            budget=5000.0,
+        )
+        score = score_project(project, PROFILE, ScoringSettings(price_min=3000))
+        for skill in ("sysadmin", "site_ops", "postgresql", "webstack", "nodejs"):
+            self.assertIn(skill, score.matched, msg=score.reasons)
+
+    def test_wordpress_site_recovery_passes_with_server_stack(self) -> None:
+        project = make(
+            title="Восстановить сайт на WordPress после сбоя на сервере",
+            description=(
+                "Нужно перенести сайт на новый VPS, настроить Ubuntu, Nginx, PHP, MySQL, "
+                "сделать бэкап и восстановить работу сайта."
+            ),
+            category_id="38",
+            budget=4000.0,
+            offers_count=4,
+            deadline_days=7,
+        )
+        score = score_project(project, PROFILE, ScoringSettings(price_min=3000))
+        self.assertGreaterEqual(score.score, 45, msg=score.reasons)
+
+    def test_cheap_vps_setup_stays_low(self) -> None:
+        project = make(
+            title="Настройка VPS",
+            description="Нужно настроить VPS, поставить панель.",
+            category_id="255",
+            category_name="Сервера и хостинг",
+            budget=500.0,
+            offers_count=5,
+        )
+        score = score_project(project, PROFILE, ScoringSettings(price_min=3000))
+        self.assertLess(score.score, 45, msg=score.reasons)
+
     def test_profile_has_skills(self) -> None:
         self.assertGreater(len(PROFILE.skills), 10)
         self.assertGreater(PROFILE.max_raw, 0)
