@@ -17,6 +17,9 @@ kwork-agent = "kwork_agent.cli:main"
 [tool.setuptools]
 packages = ["kwork_agent"]
 
+[tool.setuptools.package-data]
+kwork_agent = ["dashboard.html"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]

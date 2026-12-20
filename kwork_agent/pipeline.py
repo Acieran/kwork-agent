@@ -5,6 +5,7 @@ CLI и демон вызывают одни и те же методы — лог
 
 from __future__ import annotations
 
+import logging
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -17,6 +18,7 @@ from .http import FetchError, RateLimited
 from .llm import LLMClient
 from .models import Project
 from .notify import Notifier, notice_from_row
+from .overrides import OverrideError, ScoringOverrides, apply as apply_overrides, load as load_overrides
 from .scoring import Profile, ScoringSettings, score_project
 from .source_kwork import KworkSource, utc_now_iso
 from .status import PAUSED_KEY, PAUSED_UNTIL_KEY, PAUSE_REASON_KEY, utc_now
@@ -49,8 +51,13 @@ class Pipeline:
     def __init__(self, config: Config, db: DB | None = None) -> None:
         self.config = config
         self.db = db or DB(config.db_path)
-        self.profile = Profile.load(self._profile_path())
-        self.settings = ScoringSettings.from_config(config)
+        self._base_profile = Profile.load(self._profile_path())
+        self._base_settings = ScoringSettings.from_config(config)
+        self.overrides_path = config.data_dir / "scoring_overrides.toml"
+        self.overrides = ScoringOverrides()
+        self.profile = self._base_profile
+        self.settings = self._base_settings
+        self.reload_scoring()
         self.source = KworkSource(config)
         self.llm = LLMClient(config)
         self.notifier = Notifier(config, self.db)
@@ -59,9 +66,23 @@ class Pipeline:
     def _profile_path(self) -> str:
         return str(self.config.profile_path)
 
+    def reload_scoring(self) -> None:
+        """Перечитать overrides и применить к профилю/настройкам."""
+        try:
+            self.overrides = load_overrides(self.overrides_path)
+        except OverrideError as exc:
+            log.warning("scoring overrides: %s", exc)
+            self.overrides = ScoringOverrides()
+        self.profile, self.settings = apply_overrides(
+            self._base_profile, self._base_settings, self.overrides
+        )
+
     @property
     def notify_threshold(self) -> float:
-        return float(self.config.get("scoring.notify_threshold", 55))
+        override = self.overrides.settings.get("notify_threshold")
+        if override is not None:
+            return float(override)
+        return float(self.config.get("scoring.notify_threshold", 45))
 
     @property
     def autodraft_threshold(self) -> float:

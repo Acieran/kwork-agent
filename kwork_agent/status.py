@@ -111,6 +111,17 @@ def channel_state(config: Config, db: DB) -> list[dict[str, Any]]:
     return channels
 
 
+def _matches_since(config: Config) -> str | None:
+    """Окно для «топа» на обзоре: старые заказы туда не попадают."""
+    try:
+        days = float(config.get("web.matches_days", 14) or 0)
+    except (TypeError, ValueError):
+        days = 14.0
+    if days <= 0:
+        return None
+    return (utc_now() - timedelta(days=days)).replace(microsecond=0).isoformat()
+
+
 def snapshot(config: Config, db: DB, *, recent: int = 10) -> dict[str, Any]:
     stats = db.stats()
     threshold = float(config.get("scoring.notify_threshold", 55))
@@ -182,15 +193,21 @@ def snapshot(config: Config, db: DB, *, recent: int = 10) -> dict[str, Any]:
                 "budget": r.get("budget"),
                 "url": r.get("url"),
                 "matched": r.get("matched"),
+                "first_seen_at": r.get("first_seen_at"),
+                "published_at": r.get("published_at"),
             }
-            for r in db.list_projects(min_score=threshold, limit=recent)
+            for r in db.list_projects(
+                min_score=threshold, limit=recent, since=_matches_since(config)
+            )
         ],
         "recent_notifications": [
             dict(r)
             for r in db.conn.execute(
                 """SELECT n.project_id, n.channel, n.status, n.error, n.created_at,
-                          p.title
-                   FROM notifications n LEFT JOIN projects p ON p.id = n.project_id
+                          p.title, p.url, s.score
+                   FROM notifications n
+                   LEFT JOIN projects p ON p.id = n.project_id
+                   LEFT JOIN scores s ON s.project_id = p.id
                    ORDER BY n.id DESC LIMIT 10"""
             ).fetchall()
         ],

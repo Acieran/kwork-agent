@@ -105,6 +105,8 @@ notify_on_quiet_only_above = 85 # ночью будят только горяч�
 enabled = true
 host = "127.0.0.1"
 port = 8099
+# окно «топа» на обзоре, дней; 0 = без ограничения
+matches_days = 14
 token_env = "KWORK_WEB_TOKEN"
 allow_scan = true
 

@@ -346,7 +346,8 @@ class DB:
             "drafts": one("SELECT COUNT(*) FROM drafts"),
             "notifications": one("SELECT COUNT(*) FROM notifications"),
             "new_24h": one(
-                "SELECT COUNT(*) FROM projects WHERE first_seen_at >= datetime('now','-1 day')"
+                "SELECT COUNT(*) FROM projects "
+                "WHERE julianday(first_seen_at) >= julianday('now','-1 day')"
             ),
             "avg_score": round(one("SELECT COALESCE(AVG(score),0) FROM scores") or 0, 1),
             "last_scan": self.get_meta("last_scan_at", "—"),
@@ -359,6 +360,154 @@ class DB:
         where = "WHERE first_seen_at >= ?" if since else ""
         params = (since,) if since else ()
         return [dict(r) for r in self.conn.execute(sql.format(where=where), params)]
+
+    @synchronized
+    def search_projects(
+        self,
+        *,
+        min_score: float | None = None,
+        max_score: float | None = None,
+        category_id: str | None = None,
+        since: str | None = None,
+        search: str | None = None,
+        order: str = "score",
+        limit: int = 50,
+        offset: int = 0,
+        cap: int = 5000,
+    ) -> tuple[list[dict[str, Any]], int, bool]:
+        """Отладочный список заказов: фильтры + поиск (кириллица — в Python)."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if min_score is not None:
+            clauses.append("s.score >= ?")
+            params.append(float(min_score))
+        if max_score is not None:
+            clauses.append("s.score <= ?")
+            params.append(float(max_score))
+        if category_id:
+            clauses.append("p.category_id = ?")
+            params.append(str(category_id))
+        if since:
+            clauses.append("p.first_seen_at >= ?")
+            params.append(since)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = [
+            dict(r)
+            for r in self.conn.execute(
+                f"""SELECT p.*, s.score, s.matched, s.reasons
+                    FROM projects p
+                    LEFT JOIN scores s ON s.project_id = p.id
+                    {where}""",
+                params,
+            ).fetchall()
+        ]
+        if search:
+            needle = search.lower()
+            rows = [
+                r
+                for r in rows
+                if needle in " ".join(
+                    str(r.get(k) or "")
+                    for k in ("title", "description", "category_name")
+                ).lower()
+            ]
+        if order == "date":
+            rows.sort(key=lambda r: (r.get("first_seen_at") or "", r.get("score") or -1), reverse=True)
+        else:
+            rows.sort(
+                key=lambda r: (r.get("score") if r.get("score") is not None else -1,
+                               r.get("first_seen_at") or ""),
+                reverse=True,
+            )
+        truncated = len(rows) > cap
+        if truncated:
+            rows = rows[:cap]
+        total = len(rows)
+        page = rows[offset: offset + limit]
+        self._attach_notifications(page)
+        return page, total, truncated
+
+    @synchronized
+    def _attach_notifications(self, rows: list[dict[str, Any]]) -> None:
+        if not rows:
+            return
+        ids = [int(r["id"]) for r in rows]
+        marks = ",".join("?" * len(ids))
+        found = self.conn.execute(
+            f"SELECT project_id, channel, status, created_at FROM notifications "
+            f"WHERE project_id IN ({marks}) ORDER BY created_at",
+            ids,
+        ).fetchall()
+        by_project: dict[int, list[dict[str, Any]]] = {}
+        for item in found:
+            by_project.setdefault(int(item["project_id"]), []).append(dict(item))
+        for row in rows:
+            items = by_project.get(int(row["id"]), [])
+            row["notified_at"] = items[-1]["created_at"] if items else None
+            row["notified_channels"] = [f"{i['channel']}:{i['status']}" for i in items]
+
+    @synchronized
+    def notification_history(
+        self,
+        *,
+        since: str | None = None,
+        channel: str | None = None,
+        status: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if since:
+            clauses.append("n.created_at >= ?")
+            params.append(since)
+        if channel:
+            clauses.append("n.channel = ?")
+            params.append(channel)
+        if status:
+            clauses.append("n.status = ?")
+            params.append(status)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        total = self.conn.execute(
+            f"SELECT COUNT(*) FROM notifications n {where}", params
+        ).fetchone()[0]
+        rows = self.conn.execute(
+            f"""SELECT n.id, n.created_at AS notified_at, n.channel, n.status, n.error,
+                       n.project_id, p.title, p.url, p.budget, p.first_seen_at,
+                       p.published_at, s.score
+                FROM notifications n
+                JOIN projects p ON p.id = n.project_id
+                LEFT JOIN scores s ON s.project_id = p.id
+                {where}
+                ORDER BY n.id DESC LIMIT ? OFFSET ?""",
+            [*params, limit, offset],
+        ).fetchall()
+        return [dict(r) for r in rows], int(total)
+
+    @synchronized
+    def alert_history(
+        self,
+        *,
+        since: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        clauses = ["(e.kind LIKE 'alert_%' OR e.kind IN ('scan_failed','scan_rate_limited'))"]
+        params: list[Any] = []
+        if since:
+            clauses.append("e.created_at >= ?")
+            params.append(since)
+        where = "WHERE " + " AND ".join(clauses)
+        total = self.conn.execute(f"SELECT COUNT(*) FROM events e {where}", params).fetchone()[0]
+        rows = self.conn.execute(
+            f"""SELECT e.id, e.kind, e.payload, e.created_at, e.project_id, p.title
+                FROM events e
+                LEFT JOIN projects p ON p.id = e.project_id
+                {where}
+                ORDER BY e.id DESC LIMIT ? OFFSET ?""",
+            [*params, limit, offset],
+        ).fetchall()
+        return [dict(r) for r in rows], int(total)
 
     @synchronized
     def recent_descriptions(self, since: str | None = None, limit: int = 500) -> list[dict[str, Any]]:

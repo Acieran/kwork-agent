@@ -11,7 +11,7 @@ import hmac
 import json
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,7 +19,18 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from .config import Config
-from .pipeline import Pipeline
+from .models import Project
+from .overrides import (
+    OverrideError,
+    apply as apply_overrides,
+    from_payload,
+    load as load_overrides,
+    reset as reset_overrides,
+    save_atomic,
+    validate as validate_overrides,
+)
+from .pipeline import Pipeline, _row_to_project
+from .scoring import score_project
 from .status import (
     doctor,
     doctor_ok,
@@ -43,6 +54,46 @@ class ControlState:
 
 def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+class BadRequest(ValueError):
+    """Неверные параметры запроса (HTTP 400)."""
+
+
+def _since_days(days: float | None) -> str | None:
+    if not days:
+        return None
+    return (datetime.now(timezone.utc) - timedelta(days=float(days))).replace(microsecond=0).isoformat()
+
+
+def _int_param(query: dict[str, list[str]], name: str, default: int, low: int, high: int) -> int:
+    raw = (query.get(name) or [""])[0]
+    if raw in ("", None):
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise BadRequest(f"{name}: нужно число") from exc
+    return max(low, min(high, value))
+
+
+def _float_param(query: dict[str, list[str]], name: str) -> float | None:
+    raw = (query.get(name) or [""])[0]
+    if raw in ("", None):
+        return None
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise BadRequest(f"{name}: нужно число") from exc
+
+
+def _json_or_raw(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    try:
+        return json.loads(value)
+    except ValueError:
+        return value
 
 
 class Dashboard:
@@ -76,6 +127,206 @@ class Dashboard:
             with self.state.lock:
                 self.state.scan_running = False
                 self.state.scan_finished_at = _now()
+
+    # --- данные для новых вкладок -------------------------------------
+    def _all_rows(self) -> list[dict[str, Any]]:
+        return self.pipeline.db.list_projects(limit=100_000)
+
+    def _scored_rows(
+        self, profile: Any, settings: Any
+    ) -> list[tuple[float, dict[str, Any], Any]]:
+        out = []
+        for row in self._all_rows():
+            project = _row_to_project(row)
+            result = score_project(project, profile, settings)
+            out.append((result.score, row, result))
+        out.sort(key=lambda item: -item[0])
+        return out
+
+    @staticmethod
+    def _distribution(scored: list[tuple[float, Any, Any]]) -> dict[str, int]:
+        return {str(bound): sum(1 for score, _, _ in scored if score >= bound) for bound in (60, 55, 50, 45, 40, 35)}
+
+    def projects_payload(self, query: dict[str, list[str]]) -> dict[str, Any]:
+        db = self.pipeline.db
+        days = _int_param(query, "days", 30, 0, 3650)
+        limit = _int_param(query, "limit", 50, 1, 200)
+        offset = _int_param(query, "offset", 0, 0, 100_000)
+        rows, total, truncated = db.search_projects(
+            min_score=_float_param(query, "min_score"),
+            max_score=_float_param(query, "max_score"),
+            category_id=(query.get("category") or [""])[0] or None,
+            since=_since_days(days),
+            search=(query.get("search") or [""])[0] or None,
+            order="date" if (query.get("sort") or ["score"])[0] == "date" else "score",
+            limit=limit,
+            offset=offset,
+        )
+        for row in rows:
+            row["matched"] = _json_or_raw(row.get("matched")) or []
+            row["reasons"] = _json_or_raw(row.get("reasons")) or []
+        categories = [
+            {"id": r["category_id"], "name": r["category_name"]}
+            for r in db.conn.execute(
+                "SELECT DISTINCT category_id, category_name FROM projects "
+                "WHERE category_id != '' ORDER BY category_name"
+            ).fetchall()
+        ]
+        return {
+            "total": total,
+            "truncated": truncated,
+            "projects": rows,
+            "categories": categories,
+            "threshold": self.pipeline.notify_threshold,
+        }
+
+    def history_payload(self, query: dict[str, list[str]]) -> dict[str, Any]:
+        db = self.pipeline.db
+        kind = (query.get("type") or ["notifications"])[0]
+        days = _int_param(query, "days", 30, 0, 3650)
+        limit = _int_param(query, "limit", 100, 1, 200)
+        offset = _int_param(query, "offset", 0, 0, 100_000)
+        since = _since_days(days)
+        if kind == "alerts":
+            rows, total = db.alert_history(since=since, limit=limit, offset=offset)
+            for row in rows:
+                row["payload"] = _json_or_raw(row.get("payload"))
+        else:
+            rows, total = db.notification_history(
+                since=since,
+                channel=(query.get("channel") or [""])[0] or None,
+                status=(query.get("status") or [""])[0] or None,
+                limit=limit,
+                offset=offset,
+            )
+        return {"type": kind, "total": total, "items": rows}
+
+    def scoring_payload(self) -> dict[str, Any]:
+        pipeline = self.pipeline
+        base_weights = {skill.name: skill.weight for skill in pipeline._base_profile.skills}
+        skills = [
+            {
+                "name": skill.name,
+                "weight": skill.weight,
+                "base_weight": base_weights.get(skill.name),
+                "overridden": abs(skill.weight - base_weights.get(skill.name, skill.weight)) > 1e-9,
+                "aliases": skill.aliases,
+            }
+            for skill in pipeline.profile.skills
+        ]
+        base_settings = pipeline._base_settings
+        settings = {
+            "notify_threshold": pipeline.notify_threshold,
+            "price_min": pipeline.settings.price_min,
+            "saturation": pipeline.settings.saturation,
+            "core_weight": pipeline.settings.core_weight,
+            "skill_scale": pipeline.settings.skill_scale,
+        }
+        base = {
+            "notify_threshold": pipeline.config.get("scoring.notify_threshold", 45),
+            "price_min": base_settings.price_min or pipeline._base_profile.price_min,
+            "saturation": base_settings.saturation,
+            "core_weight": base_settings.core_weight,
+            "skill_scale": base_settings.skill_scale,
+        }
+        scored = self._scored_rows(pipeline.profile, pipeline.settings)
+        return {
+            "skills": skills,
+            "settings": settings,
+            "base_settings": base,
+            "overrides_active": not pipeline.overrides.is_empty(),
+            "overrides_path": str(pipeline.overrides_path),
+            "distribution": self._distribution(scored),
+        }
+
+    def _effective(self, body: dict[str, Any]) -> tuple[Any, Any]:
+        pipeline = self.pipeline
+        overrides = from_payload(body)
+        errors = validate_overrides(pipeline._base_profile, overrides)
+        if errors:
+            raise BadRequest("; ".join(errors))
+        return apply_overrides(pipeline._base_profile, pipeline._base_settings, overrides)
+
+    def preview_scoring(self, body: dict[str, Any]) -> dict[str, Any]:
+        profile, settings = self._effective(body)
+        scored = self._scored_rows(profile, settings)
+        top = [
+            {
+                "score": score,
+                "title": row.get("title"),
+                "url": row.get("url"),
+                "matched": result.matched,
+                "reasons": result.reasons,
+            }
+            for score, row, result in scored[:10]
+        ]
+        return {
+            "distribution": self._distribution(scored),
+            "top": top,
+            "total": len(scored),
+        }
+
+    def test_scoring(self, body: dict[str, Any]) -> dict[str, Any]:
+        if body.get("weights") or body.get("settings"):
+            profile, settings = self._effective(body)
+        else:
+            profile, settings = self.pipeline.profile, self.pipeline.settings
+        try:
+            budget = float(body["budget"]) if body.get("budget") not in (None, "") else None
+            offers = int(body["offers_count"]) if body.get("offers_count") not in (None, "") else None
+            deadline = int(body["deadline_days"]) if body.get("deadline_days") not in (None, "") else None
+        except (TypeError, ValueError) as exc:
+            raise BadRequest("бюджет/отклики/срок должны быть числами") from exc
+        project = Project(
+            source="kwork",
+            external_id="preview",
+            title=str(body.get("title") or "")[:500],
+            description=str(body.get("description") or "")[:30_000],
+            category_id=str(body.get("category_id") or ""),
+            category_name=str(body.get("category_name") or ""),
+            budget=budget,
+            offers_count=offers,
+            deadline_days=deadline,
+        )
+        result = score_project(project, profile, settings)
+        return {"score": result.score, "matched": result.matched, "reasons": result.reasons}
+
+    def apply_scoring(self, body: dict[str, Any]) -> dict[str, Any]:
+        pipeline = self.pipeline
+        profile, settings = self._effective(body)
+        overrides = from_payload(body)
+        path = pipeline.overrides_path
+        previous = path.read_bytes() if path.exists() else None
+        try:
+            save_atomic(path, overrides)
+            pipeline.reload_scoring()
+            rescored = pipeline.rescore_all()
+        except Exception:
+            if previous is not None:
+                path.write_bytes(previous)
+            elif path.exists():
+                path.unlink()
+            pipeline.reload_scoring()
+            raise
+        scored = self._scored_rows(pipeline.profile, pipeline.settings)
+        return {
+            "applied": True,
+            "rescored": rescored,
+            "distribution": self._distribution(scored),
+            "overrides_path": str(path),
+        }
+
+    def reset_scoring(self) -> dict[str, Any]:
+        pipeline = self.pipeline
+        removed = reset_overrides(pipeline.overrides_path)
+        pipeline.reload_scoring()
+        rescored = pipeline.rescore_all()
+        scored = self._scored_rows(pipeline.profile, pipeline.settings)
+        return {
+            "removed": removed,
+            "rescored": rescored,
+            "distribution": self._distribution(scored),
+        }
 
     def status_payload(self) -> dict[str, Any]:
         snap = snapshot(self.config, self.pipeline.db)
@@ -144,6 +395,8 @@ class _Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         if not length:
             return {}
+        if length > 64 * 1024:
+            raise BadRequest("слишком большое тело запроса")
         try:
             return json.loads(self.rfile.read(length).decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
@@ -186,8 +439,16 @@ class _Handler(BaseHTTPRequestHandler):
             elif route == "/api/logs":
                 lines = int((query.get("lines") or ["80"])[0])
                 self._text(self.dashboard.tail_log(min(max(lines, 1), 1000)))
+            elif route == "/api/projects":
+                self._json(self.dashboard.projects_payload(query))
+            elif route == "/api/history":
+                self._json(self.dashboard.history_payload(query))
+            elif route == "/api/scoring":
+                self._json(self.dashboard.scoring_payload())
             else:
                 self._json({"error": "не найдено"}, HTTPStatus.NOT_FOUND)
+        except BadRequest as exc:
+            self._json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
         except Exception as exc:  # noqa: BLE001
             self._json({"error": f"{type(exc).__name__}: {exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
@@ -198,8 +459,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json({"error": "требуется токен"}, HTTPStatus.UNAUTHORIZED)
             return
         route = parsed.path.rstrip("/")
-        body = self._read_json()
         try:
+            body = self._read_json()
             if route == "/api/scan":
                 if not self.dashboard.config.get("web.allow_scan", True):
                     self._json({"error": "запуск скана из веба выключен"}, HTTPStatus.FORBIDDEN)
@@ -241,8 +502,18 @@ class _Handler(BaseHTTPRequestHandler):
                 checks = self.dashboard.checks()
                 ok = self.dashboard.checks_ok()
                 self._json({"ok": ok, "checks": checks})
+            elif route == "/api/scoring/preview":
+                self._json(self.dashboard.preview_scoring(body))
+            elif route == "/api/scoring/test":
+                self._json(self.dashboard.test_scoring(body))
+            elif route == "/api/scoring/apply":
+                self._json(self.dashboard.apply_scoring(body))
+            elif route == "/api/scoring/reset":
+                self._json(self.dashboard.reset_scoring())
             else:
                 self._json({"error": "не найдено"}, HTTPStatus.NOT_FOUND)
+        except BadRequest as exc:
+            self._json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
         except Exception as exc:  # noqa: BLE001
             self._json({"error": f"{type(exc).__name__}: {exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
@@ -267,94 +538,4 @@ def start_dashboard(config: Config, pipeline: Pipeline) -> tuple[_Server, thread
     return server, thread
 
 
-PAGE = """<!DOCTYPE html>
-<html lang="ru"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>kwork-agent</title>
-<style>
-:root{--bg:#12141a;--card:#1b1e27;--line:#2a2f3d;--fg:#e6e8ee;--dim:#8b93a7;--ok:#3ecf8e;--warn:#f0b429;--err:#f2545b}
-*{box-sizing:border-box}
-body{margin:0;font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg)}
-header{display:flex;align-items:center;gap:12px;padding:16px 22px;border-bottom:1px solid var(--line)}
-h1{font-size:16px;margin:0;font-weight:600}
-.badge{padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600}
-.b-ok{background:rgba(62,207,142,.15);color:var(--ok)}
-.b-warn{background:rgba(240,180,41,.15);color:var(--warn)}
-.b-err{background:rgba(242,84,91,.15);color:var(--err)}
-main{padding:18px 22px;display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
-.card h2{margin:0 0 10px;font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);font-weight:600}
-.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:13px}
-.kv dt{color:var(--dim)}
-.kv dd{margin:0;font-variant-numeric:tabular-nums}
-table{width:100%;border-collapse:collapse;font-size:13px}
-td{padding:5px 6px;border-bottom:1px solid var(--line);vertical-align:top}
-tr:last-child td{border-bottom:0}
-a{color:#7aa2ff;text-decoration:none}
-button{background:#252a36;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:7px 12px;font:inherit;cursor:pointer}
-button:hover{border-color:#3c4256}
-button:disabled{opacity:.5;cursor:default}
-.row{display:flex;gap:8px;flex-wrap:wrap}
-pre{margin:0;white-space:pre-wrap;font-size:12px;color:var(--dim);max-height:260px;overflow:auto}
-.wide{grid-column:1/-1}
-.log{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:#b9c0d0}
-</style></head><body>
-<header><h1>kwork-agent</h1><span id="health" class="badge b-warn">…</span>
-<span id="updated" style="color:var(--dim);font-size:12px"></span></header>
-<main>
- <div class="card"><h2>Служба</h2><dl class="kv" id="service"></dl></div>
- <div class="card"><h2>Заказы</h2><dl class="kv" id="db"></dl></div>
- <div class="card"><h2>Каналы</h2><div id="channels"></div></div>
- <div class="card"><h2>Управление</h2><div class="row" style="margin-bottom:10px">
-   <button onclick="act('scan')" id="btn-scan">Сканировать</button>
-   <button onclick="act('pause')">Пауза 1 ч</button>
-   <button onclick="act('resume')">Снять паузу</button>
-   <button onclick="act('notify-test')">Тест пуша</button>
-  </div><pre id="action">готов</pre></div>
- <div class="card wide"><h2>Топ заказов выше порога</h2><table id="matches"></table></div>
- <div class="card wide"><h2>Лог</h2><pre class="log" id="log">—</pre></div>
-</main>
-<script>
-const $=id=>document.getElementById(id);
-const esc=s=>String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-const badge={ok:['b-ok','работает'],paused:['b-warn','пауза'],stale:['b-warn','нет heartbeat'],
- degraded:['b-warn','деградация'],stopped:['b-err','остановлен']};
-function money(v){return v?Math.round(v).toLocaleString('ru-RU')+' ₽':'—'}
-async function load(){
- try{
-  const r=await fetch('/api/status'); const s=await r.json();
-  const h=badge[s.health]||['b-warn',s.health];
-  $('health').className='badge '+h[0]; $('health').textContent=h[1];
-  $('updated').textContent='обновлено '+new Date(s.generated_at).toLocaleTimeString('ru-RU');
-  $('service').innerHTML=[['pid',s.service.pid??'—'],['heartbeat',s.service.heartbeat_age_seconds!=null?s.service.heartbeat_age_seconds+' с назад':'—'],
-   ['циклов',s.service.cycle],['пауза',s.control.paused?('да'+(s.control.paused_until?' до '+s.control.paused_until:'')):'нет'],
-   ['порог',s.threshold],['интервал',s.interval_seconds+' с']]
-   .map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
-  $('db').innerHTML=[['в базе',s.db.projects],['за сутки',s.db.new_24h],['оценено',s.db.scored],
-   ['выше порога',s.scores.above_threshold],['ждут пуша',s.scores.pending_notifications],
-   ['черновиков',s.db.drafts],['ошибка',s.service.last_error||'—']]
-   .map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
-  $('channels').innerHTML=s.channels.filter(c=>c.enabled).map(c=>
-   `<div style="margin-bottom:6px">${c.ready?'✅':'⚠️'} <b>${esc(c.name)}</b> — ${
-     c.ready?(esc(c.last_status||'ещё не отправлял')):'нет ключа'}</div>`).join('')||'нет включённых каналов';
-  $('matches').innerHTML=s.recent_matches.map(m=>
-   `<tr><td style="width:3em"><b>${m.score!=null?Math.round(m.score):'—'}</b></td>
-     <td><a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.title)}</a></td>
-     <td style="width:7em;color:var(--dim)">${money(m.budget)}</td></tr>`).join('')
-     ||'<tr><td colspan="3" style="color:var(--dim)">пока пусто</td></tr>';
-  if(s.control.scan_running){$('btn-scan').disabled=true;$('action').textContent='скан выполняется…'}
-  else{$('btn-scan').disabled=false;if(s.control.scan_result)$('action').textContent=s.control.scan_result}
- }catch(e){$('health').className='badge b-err';$('health').textContent='нет связи'}
-}
-async function act(a){
- $('action').textContent='…';
- try{
-  const r=await fetch('/api/'+a,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
-  $('action').textContent=JSON.stringify(await r.json(),null,1);
- }catch(e){$('action').textContent='ошибка: '+e}
- load();
-}
-async function logs(){try{const r=await fetch('/api/logs?lines=40');$('log').textContent=await r.text()}catch(e){}}
-load();logs();setInterval(load,5000);setInterval(logs,15000);
-</script></body></html>
-"""
+PAGE = (Path(__file__).with_name("dashboard.html")).read_text(encoding="utf-8")

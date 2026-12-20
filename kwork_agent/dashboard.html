@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kwork-agent</title>
+<style>
+:root{--bg:#12141a;--card:#1b1e27;--line:#2a2f3d;--fg:#e6e8ee;--dim:#8b93a7;--ok:#3ecf8e;--warn:#f0b429;--err:#f2545b}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg)}
+header{display:flex;align-items:center;gap:12px;padding:14px 22px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+h1{font-size:16px;margin:0;font-weight:600}
+.badge{padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600}
+.b-ok{background:rgba(62,207,142,.15);color:var(--ok)}
+.b-warn{background:rgba(240,180,41,.15);color:var(--warn)}
+.b-err{background:rgba(242,84,91,.15);color:var(--err)}
+nav{display:flex;gap:4px;padding:8px 22px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+nav button{background:transparent;border:0;border-bottom:2px solid transparent;border-radius:0;padding:8px 12px;color:var(--dim)}
+nav button.active{color:var(--fg);border-bottom-color:#7aa2ff}
+main{padding:18px 22px}
+.grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.card h2{margin:0 0 10px;font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);font-weight:600}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:13px}
+.kv dt{color:var(--dim)}
+.kv dd{margin:0;font-variant-numeric:tabular-nums}
+table{width:100%;border-collapse:collapse;font-size:13px}
+td,th{padding:5px 6px;border-bottom:1px solid var(--line);vertical-align:top;text-align:left}
+th{color:var(--dim);font-weight:500;font-size:12px}
+tr:last-child td{border-bottom:0}
+a{color:#7aa2ff;text-decoration:none}
+button{background:#252a36;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:7px 12px;font:inherit;cursor:pointer}
+button:hover{border-color:#3c4256}
+button.mini{padding:2px 8px;font-size:12px}
+button:disabled{opacity:.5;cursor:default}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+input,select,textarea{background:#141720;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:6px 8px;font:inherit}
+input[type=number]{width:110px}
+textarea{width:100%;min-height:90px}
+pre{margin:0;white-space:pre-wrap;font-size:12px;color:var(--dim);max-height:320px;overflow:auto}
+.wide{margin-top:16px}
+.log{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:#b9c0d0}
+.dim{color:var(--dim);font-size:12px}
+.hidden{display:none}
+.detail td{background:#161922}
+.filters{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center}
+.pager{display:flex;gap:8px;align-items:center;margin-top:10px}
+.statusbox{padding:8px 10px;border:1px dashed var(--line);border-radius:8px;color:var(--dim);font-size:12px;margin:10px 0}
+</style></head><body>
+<header><h1>kwork-agent</h1><span id="health" class="badge b-warn">…</span>
+<span id="updated" class="dim"></span></header>
+<nav>
+ <button id="tabbtn-overview" class="active" onclick="showTab('overview')">Обзор</button>
+ <button id="tabbtn-orders" onclick="showTab('orders')">Заказы</button>
+ <button id="tabbtn-history" onclick="showTab('history')">История</button>
+ <button id="tabbtn-scoring" onclick="showTab('scoring')">Веса</button>
+</nav>
+<main>
+<section id="tab-overview">
+ <div class="grid">
+  <div class="card"><h2>Служба</h2><dl class="kv" id="service"></dl></div>
+  <div class="card"><h2>Заказы</h2><dl class="kv" id="db"></dl></div>
+  <div class="card"><h2>Каналы</h2><div id="channels"></div></div>
+  <div class="card"><h2>Управление</h2><div class="row" style="margin-bottom:10px">
+    <button onclick="act('scan')" id="btn-scan">Сканировать</button>
+    <button onclick="act('pause')">Пауза 1 ч</button>
+    <button onclick="act('resume')">Снять паузу</button>
+    <button onclick="act('notify-test')">Тест пуша</button>
+   </div><pre id="action">готов</pre></div>
+ </div>
+ <div class="card wide"><h2>Топ заказов выше порога (за окно) </h2><table id="matches"></table></div>
+ <div class="card wide"><h2>Последние уведомления</h2><table id="recent-notifs"></table></div>
+ <div class="card wide"><h2>Лог</h2><pre class="log" id="log">—</pre></div>
+</section>
+
+<section id="tab-orders" class="hidden">
+ <div class="card">
+  <h2>Все заказы <span id="orders-threshold" class="dim"></span></h2>
+  <div class="filters">
+   <input id="o-search" placeholder="поиск по названию/описанию" style="min-width:220px">
+   <select id="o-cat"><option value="">все категории</option></select>
+   <label>score от <input type="number" id="o-min" step="1" min="0" max="100"></label>
+   <label>до <input type="number" id="o-max" step="1" min="0" max="100"></label>
+   <select id="o-days"><option value="7">7 дней</option><option value="30" selected>30 дней</option><option value="90">90 дней</option><option value="0">всё время</option></select>
+   <select id="o-sort"><option value="score">по скору</option><option value="date">по дате</option></select>
+   <button onclick="loadOrders(true)">Показать</button>
+   <span id="orders-info" class="dim"></span>
+  </div>
+  <table><thead><tr><th style="width:3em">Скор</th><th>Найден</th><th>Опубликован</th><th>Бюджет</th><th>Категория</th><th>Заказ</th></tr></thead>
+   <tbody id="orders-body"></tbody></table>
+  <div class="pager"><button onclick="ordersPage(-1)">←</button><span id="orders-page" class="dim"></span><button onclick="ordersPage(1)">→</button></div>
+ </div>
+</section>
+
+<section id="tab-history" class="hidden">
+ <div class="card">
+  <h2>История уведомлений и алертов</h2>
+  <div class="filters">
+   <select id="h-type"><option value="notifications">уведомления о заказах</option><option value="alerts">служебные алерты</option></select>
+   <select id="h-days"><option value="7">7 дней</option><option value="30" selected>30 дней</option><option value="90">90 дней</option><option value="0">всё время</option></select>
+   <input id="h-channel" placeholder="канал (bark/file/...)" style="width:150px">
+   <input id="h-status" placeholder="статус (sent/error)" style="width:170px">
+   <button onclick="loadHistory(true)">Показать</button>
+   <span id="history-info" class="dim"></span>
+  </div>
+  <table><thead id="history-head"></thead><tbody id="history-body"></tbody></table>
+  <div class="pager"><button onclick="historyPage(-1)">←</button><span id="history-page" class="dim"></span><button onclick="historyPage(1)">→</button></div>
+ </div>
+</section>
+
+<section id="tab-scoring" class="hidden">
+ <div class="card">
+  <h2>Веса и параметры</h2>
+  <div id="scoring-status" class="statusbox">загрузка…</div>
+  <div class="grid">
+   <div>
+    <table><thead><tr><th>Навык</th><th>Вес</th><th>Алиасы</th></tr></thead><tbody id="skills"></tbody></table>
+   </div>
+   <div>
+    <div class="filters" style="flex-direction:column;align-items:flex-start">
+     <label>Порог уведомления <input type="number" id="s-threshold" step="1" min="0" max="100"></label>
+     <label>Минимальная цена, ₽ <input type="number" id="s-price" step="100" min="0"></label>
+     <label>Saturation <input type="number" id="s-saturation" step="1" min="1"></label>
+     <label>Core weight <input type="number" id="s-core" step="0.5" min="0"></label>
+     <label>Skill scale <input type="number" id="s-scale" step="1" min="0" max="100"></label>
+    </div>
+    <div class="row" style="margin-top:8px">
+     <button onclick="previewScoring()">Предпросмотр</button>
+     <button onclick="applyScoring()">Применить и пересчитать</button>
+     <button onclick="resetScoring()">Сбросить к базовым</button>
+    </div>
+    <pre id="scoring-result" class="log" style="margin-top:10px">—</pre>
+   </div>
+  </div>
+ </div>
+ <div class="card wide">
+  <h2>Проверить текст заказа</h2>
+  <div class="filters">
+   <input id="t-title" placeholder="заголовок" style="min-width:260px">
+   <input id="t-cat" placeholder="category_id" style="width:120px">
+   <input id="t-budget" placeholder="бюджет" style="width:110px">
+   <input id="t-offers" placeholder="отклики" style="width:100px">
+   <input id="t-deadline" placeholder="срок, дн" style="width:100px">
+  </div>
+  <textarea id="t-desc" placeholder="описание заказа"></textarea>
+  <div class="row" style="margin-top:8px"><button onclick="testScoring()">Оценить</button></div>
+  <pre id="test-result" class="log" style="margin-top:10px">—</pre>
+ </div>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const TOKEN=new URLSearchParams(location.search).get('token')||'';
+const api=(url,opts={})=>{opts.headers=Object.assign({},opts.headers||{},TOKEN?{'X-Token':TOKEN}:{});return fetch(url,opts)};
+const badge={ok:['b-ok','работает'],paused:['b-warn','пауза'],stale:['b-warn','нет heartbeat'],degraded:['b-warn','деградация'],stopped:['b-err','остановлен']};
+function money(v){return v?Math.round(v).toLocaleString('ru-RU')+' ₽':'—'}
+function fmtDate(iso){if(!iso)return '—';const d=new Date(iso);return isNaN(d)?esc(iso):d.toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}
+let TAB='overview',lastThreshold=null;
+function showTab(name){
+ TAB=name;
+ ['overview','orders','history','scoring'].forEach(t=>{
+  $('tab-'+t).classList.toggle('hidden',t!==name);
+  $('tabbtn-'+t).classList.toggle('active',t===name);
+ });
+ if(name==='orders')loadOrders(true);
+ if(name==='history')loadHistory(true);
+ if(name==='scoring')loadScoring();
+}
+async function loadOverview(){
+ try{
+  const r=await api('/api/status'); const s=await r.json();
+  const h=badge[s.health]||['b-warn',s.health];
+  $('health').className='badge '+h[0]; $('health').textContent=h[1];
+  $('updated').textContent='обновлено '+new Date(s.generated_at).toLocaleTimeString('ru-RU');
+  $('service').innerHTML=[['pid',s.service.pid??'—'],['heartbeat',s.service.heartbeat_age_seconds!=null?s.service.heartbeat_age_seconds+' с назад':'—'],
+   ['циклов',s.service.cycle],['пауза',s.control.paused?('да'+(s.control.paused_until?' до '+s.control.paused_until:'')):'нет'],
+   ['порог',s.threshold],['интервал',s.interval_seconds+' с']].map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
+  $('db').innerHTML=[['в базе',s.db.projects],['за сутки',s.db.new_24h],['оценено',s.db.scored],
+   ['выше порога',s.scores.above_threshold],['ждут пуша',s.scores.pending_notifications],
+   ['черновиков',s.db.drafts],['ошибка',s.service.last_error||'—']].map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
+  $('channels').innerHTML=s.channels.filter(c=>c.enabled).map(c=>
+   `<div style="margin-bottom:6px">${c.ready?'✅':'⚠️'} <b>${esc(c.name)}</b> — ${c.ready?(esc(c.last_status||'ещё не отправлял')):'нет ключа'}</div>`).join('')||'нет включённых каналов';
+  lastThreshold=s.threshold;
+  $('matches').innerHTML=`<thead><tr><th style="width:3em">Скор</th><th>Найден</th><th>Заказ</th><th>Бюджет</th></tr></thead><tbody>`+
+   (s.recent_matches.map(m=>`<tr><td><b>${m.score!=null?Math.round(m.score):'—'}</b></td>
+     <td class="dim">${fmtDate(m.first_seen_at)}</td>
+     <td><a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.title)}</a></td>
+     <td class="dim">${money(m.budget)}</td></tr>`).join('')||'<tr><td colspan="4" class="dim">пока пусто</td></tr>')+`</tbody>`;
+  $('recent-notifs').innerHTML=`<thead><tr><th>Время</th><th>Скор</th><th>Канал</th><th>Статус</th><th>Заказ</th></tr></thead><tbody>`+
+   ((s.recent_notifications||[]).map(n=>`<tr><td class="dim">${fmtDate(n.created_at)}</td><td>${n.score!=null?Math.round(n.score):'—'}</td>
+     <td>${esc(n.channel)}</td><td>${esc(n.status)}${n.error?' — '+esc(n.error):''}</td>
+     <td>${n.url?`<a href="${esc(n.url)}" target="_blank" rel="noopener">${esc(n.title)}</a>`:esc(n.title)}</td></tr>`).join('')||'<tr><td colspan="5" class="dim">пока пусто</td></tr>')+`</tbody>`;
+  if(s.control.scan_running){$('btn-scan').disabled=true;$('action').textContent='скан выполняется…'}
+  else{$('btn-scan').disabled=false;if(s.control.scan_result)$('action').textContent=s.control.scan_result}
+ }catch(e){$('health').className='badge b-err';$('health').textContent='нет связи'}
+}
+let ordersOffset=0,ordersLimit=50,ordersTotal=0,ordersCache=[];
+function ordersQuery(){
+ const q=new URLSearchParams();
+ const v=id=>$(id).value;
+ if(v('o-search'))q.set('search',v('o-search'));
+ if(v('o-cat'))q.set('category',v('o-cat'));
+ if(v('o-min')!=='')q.set('min_score',v('o-min'));
+ if(v('o-max')!=='')q.set('max_score',v('o-max'));
+ q.set('days',v('o-days')); q.set('sort',v('o-sort')); q.set('limit',ordersLimit); q.set('offset',ordersOffset);
+ return q;
+}
+async function loadOrders(reset){
+ if(reset)ordersOffset=0;
+ try{
+  const r=await api('/api/projects?'+ordersQuery().toString()); const d=await r.json();
+  if(!r.ok)throw new Error(d.error||('HTTP '+r.status));
+  ordersCache=d.projects; ordersTotal=d.total;
+  $('orders-threshold').textContent='· порог '+d.threshold+' · '+(d.truncated?'показаны первые '+d.total:'найдено '+d.total);
+  const sel=$('o-cat'),cur=sel.value;
+  if(sel.options.length<=1) sel.innerHTML='<option value="">все категории</option>'+d.categories.map(c=>`<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.id)})</option>`).join('');
+  sel.value=cur||'';
+  $('orders-info').textContent='всего '+d.total;
+  $('orders-body').innerHTML=ordersCache.map((p,i)=>`<tr>
+    <td><b>${p.score!=null?Math.round(p.score*10)/10:'—'}</b></td>
+    <td class="dim">${fmtDate(p.first_seen_at)}</td>
+    <td class="dim">${fmtDate(p.published_at)}</td>
+    <td class="dim">${money(p.budget)}</td>
+    <td>${esc(p.category_name||'')}</td>
+    <td><a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.title)}</a>
+      <div class="dim">${esc((p.matched||[]).join(', '))}</div>
+      ${p.notified_at?`<div class="dim">уведомлён: ${fmtDate(p.notified_at)} (${esc((p.notified_channels||[]).join(', '))})</div>`:''}
+      <button class="mini" onclick="toggleReasons(${i})">причины</button>
+    </td></tr>
+    <tr id="reasons-${i}" class="detail hidden"><td colspan="6"><pre class="log">${esc((p.reasons||[]).join('\n')||'—')}</pre></td></tr>`).join('')||'<tr><td colspan="6" class="dim">ничего не найдено</td></tr>';
+  $('orders-page').textContent=`${ordersTotal?ordersOffset+1:0}–${Math.min(ordersOffset+ordersLimit,ordersTotal)} из ${ordersTotal}`;
+ }catch(e){$('orders-body').innerHTML=`<tr><td colspan="6" class="dim">ошибка: ${esc(e.message)}</td></tr>`}
+}
+function toggleReasons(i){$('reasons-'+i).classList.toggle('hidden')}
+function ordersPage(delta){
+ const next=ordersOffset+delta*ordersLimit;
+ if(next<0||next>=ordersTotal)return;
+ ordersOffset=next; loadOrders(false);
+}
+let histOffset=0,histLimit=100,histTotal=0;
+async function loadHistory(reset){
+ if(reset)histOffset=0;
+ const q=new URLSearchParams(); q.set('type',$('h-type').value); q.set('days',$('h-days').value);
+ q.set('limit',histLimit); q.set('offset',histOffset);
+ if($('h-type').value==='notifications'){
+  if($('h-channel').value)q.set('channel',$('h-channel').value);
+  if($('h-status').value)q.set('status',$('h-status').value);
+ }
+ try{
+  const r=await api('/api/history?'+q.toString()); const d=await r.json();
+  if(!r.ok)throw new Error(d.error||('HTTP '+r.status));
+  histTotal=d.total; $('history-info').textContent='всего '+d.total;
+  if(d.type==='alerts'){
+   $('history-head').innerHTML='<tr><th>Время</th><th>Событие</th><th>Детали</th><th>Заказ</th></tr>';
+   $('history-body').innerHTML=(d.items||[]).map(it=>`<tr><td class="dim">${fmtDate(it.created_at)}</td><td>${esc(it.kind)}</td>
+     <td><pre class="log">${esc(JSON.stringify(it.payload,null,1))}</pre></td><td>${esc(it.title||'')}</td></tr>`).join('')||'<tr><td colspan="4" class="dim">пусто</td></tr>';
+  }else{
+   $('history-head').innerHTML='<tr><th>Время</th><th>Скор</th><th>Канал</th><th>Статус</th><th>Заказ</th></tr>';
+   $('history-body').innerHTML=(d.items||[]).map(it=>`<tr><td class="dim">${fmtDate(it.notified_at)}</td><td>${it.score!=null?Math.round(it.score):'—'}</td>
+     <td>${esc(it.channel)}</td><td>${esc(it.status)}${it.error?' — '+esc(it.error):''}</td>
+     <td>${it.url?`<a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a>`:esc(it.title)}</td></tr>`).join('')||'<tr><td colspan="5" class="dim">пусто</td></tr>';
+  }
+  $('history-page').textContent=`${histTotal?histOffset+1:0}–${Math.min(histOffset+histLimit,histTotal)} из ${histTotal}`;
+ }catch(e){$('history-body').innerHTML=`<tr><td colspan="5" class="dim">ошибка: ${esc(e.message)}</td></tr>`}
+}
+function historyPage(delta){const next=histOffset+delta*histLimit;if(next<0||next>=histTotal)return;histOffset=next;loadHistory(false)}
+let scoringData=null;
+function renderDist(d,where){
+ const lines=['порог 60: '+d['60'],'порог 55: '+d['55'],'порог 50: '+d['50'],'порог 45: '+d['45'],'порог 40: '+d['40'],'порог 35: '+d['35']];
+ where.textContent=lines.join('\n');
+}
+async function loadScoring(){
+ try{
+  const r=await api('/api/scoring'); const d=await r.json(); scoringData=d;
+  $('scoring-status').textContent=(d.overrides_active?'Активны переопределения: ':'Базовые значения, переопределений нет. Файл: ')+d.overrides_path;
+  $('skills').innerHTML=d.skills.map((s,i)=>`<tr><td>${esc(s.name)}${s.overridden?' <span style="color:var(--warn)">*</span>':''}</td>
+    <td><input type="number" step="0.5" min="0" max="30" id="w-${i}" value="${s.weight}"></td>
+    <td class="dim" style="font-size:11px">${esc((s.aliases||[]).join(', '))}</td></tr>`).join('');
+  $('s-threshold').value=d.settings.notify_threshold; $('s-price').value=d.settings.price_min;
+  $('s-saturation').value=d.settings.saturation; $('s-core').value=d.settings.core_weight; $('s-scale').value=d.settings.skill_scale;
+  renderDist(d.distribution,$('scoring-result'));
+ }catch(e){$('scoring-result').textContent='ошибка: '+e.message}
+}
+function scoringPayload(){
+ const weights={}; (scoringData?scoringData.skills:[]).forEach((s,i)=>{const v=parseFloat($('w-'+i).value);if(Number.isFinite(v))weights[s.name]=v});
+ const settings={notify_threshold:parseFloat($('s-threshold').value),price_min:parseFloat($('s-price').value),
+  saturation:parseFloat($('s-saturation').value),core_weight:parseFloat($('s-core').value),skill_scale:parseFloat($('s-scale').value)};
+ return {weights,settings};
+}
+async function previewScoring(){
+ try{
+  const r=await api('/api/scoring/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(scoringPayload())});
+  const d=await r.json(); if(!r.ok)throw new Error(d.error||('HTTP '+r.status));
+  const top=(d.top||[]).map(t=>`${Math.round(t.score*10)/10}  ${t.title}`).join('\n');
+  renderDist(d.distribution,$('scoring-result'));
+  $('scoring-result').textContent+='\n\nТОП-10 (предпросмотр):\n'+top;
+ }catch(e){$('scoring-result').textContent='ошибка: '+e.message}
+}
+async function applyScoring(){
+ if(!confirm('Применить веса и пересчитать все заказы в базе?'))return;
+ try{
+  const r=await api('/api/scoring/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(scoringPayload())});
+  const d=await r.json(); if(!r.ok)throw new Error(d.error||('HTTP '+r.status));
+  $('scoring-result').textContent='применено, пересчитано: '+d.rescored+'\n'+Object.entries(d.distribution).map(([k,v])=>'порог '+k+': '+v).join('\n');
+  await loadScoring(); await loadOverview();
+  if(TAB==='orders')await loadOrders(true);
+ }catch(e){$('scoring-result').textContent='ошибка: '+e.message}
+}
+async function resetScoring(){
+ if(!confirm('Удалить переопределения и вернуть базовые веса?'))return;
+ try{
+  const r=await api('/api/scoring/reset',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  const d=await r.json(); if(!r.ok)throw new Error(d.error||('HTTP '+r.status));
+  $('scoring-result').textContent='сброшено, пересчитано: '+d.rescored;
+  await loadScoring(); await loadOverview();
+ }catch(e){$('scoring-result').textContent='ошибка: '+e.message}
+}
+async function testScoring(){
+ const body={title:$('t-title').value,description:$('t-desc').value,category_id:$('t-cat').value,
+  budget:$('t-budget').value,offers_count:$('t-offers').value,deadline_days:$('t-deadline').value};
+ try{
+  const r=await api('/api/scoring/test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const d=await r.json(); if(!r.ok)throw new Error(d.error||('HTTP '+r.status));
+  $('test-result').textContent='скор: '+d.score+'\nсовпало: '+(d.matched||[]).join(', ')+'\n\n'+(d.reasons||[]).join('\n');
+ }catch(e){$('test-result').textContent='ошибка: '+e.message}
+}
+async function act(a){
+ $('action').textContent='…';
+ try{
+  const r=await api('/api/'+a,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  $('action').textContent=JSON.stringify(await r.json(),null,1);
+ }catch(e){$('action').textContent='ошибка: '+e}
+ loadOverview();
+}
+async function logs(){try{const r=await api('/api/logs?lines=40');$('log').textContent=await r.text()}catch(e){}}
+loadOverview();logs();setInterval(loadOverview,5000);setInterval(logs,15000);
+</script></body></html>
